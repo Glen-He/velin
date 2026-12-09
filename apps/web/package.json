@@ -26,17 +26,17 @@
     "test:search-benchmark": "VELIN_SEARCH_BENCHMARK=1 node --conditions=react-server --import tsx --test tests/runtime/search-benchmark.test.ts"
   },
   "dependencies": {
-    "@better-auth/electron": "1.7.6",
-    "@better-auth/passkey": "1.7.6",
+    "@better-auth/electron": "1.7.29",
+    "@better-auth/passkey": "1.7.29",
     "@napi-rs/canvas": "1.0.11",
     "@velin/contracts": "workspace:*",
     "@velin/ui": "workspace:*",
-    "better-auth": "1.7.6",
+    "better-auth": "1.7.29",
     "exceljs": "4.4.0",
     "lucide-react": "1.48.0",
-    "next": "16.4.1",
-    "node-pg-migrate": "9.0.0",
-    "nodemailer": "10.0.11",
+    "next": "16.4.5",
+    "node-pg-migrate": "9.0.1",
+    "nodemailer": "10.1.4",
     "officeparser": "8.2.0",
     "openai": "7.23.0",
     "pdfjs-dist": "6.2.108",
@@ -50,7 +50,7 @@
     "sharp": "0.35.5",
     "tsx": "4.23.15",
     "yauzl": "3.4.0",
-    "zod": "4.6.5"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@types/node": "24.19.0",
