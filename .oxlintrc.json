@@ -19,8 +19,7 @@
         "forbid": [
           {
             "propName": "title",
-            "disallowedFor": ["button"],
-            "message": "Use accessible names for actions; reserve tooltips for truncated content."
+            "message": "Do not render native hover titles; preserve full text and accessible names."
           }
         ]
       }
@@ -32,7 +31,7 @@
           {
             "propName": "title",
             "disallowedFor": ["Button", "ButtonLink"],
-            "message": "Use accessible names for actions; reserve tooltips for truncated content."
+            "message": "Do not render native hover titles; preserve full text and accessible names."
           }
         ]
       }

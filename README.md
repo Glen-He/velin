@@ -62,7 +62,13 @@ pnpm dev
 
 只启动网页与 OCR worker 可用 `pnpm dev:web`，只启动客户端可用 `pnpm dev:desktop`，后者需要已有可用 Web 服务。Electron 缺少下载的运行时文件时，在桌面应用目录运行 `pnpm exec electron --version` 检查并完成安装；只允许已评估依赖执行构建脚本。
 
-Google 登录需要配齐 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`，回调地址使用 `APP_URL` 下的 `/api/auth/callback/google`。邮箱注册保留可选邀请码输入框，当前暂未启用，不影响注册。开发 console 邮件通过显式开发回码提供验证码，终端只记录结构化事件；生产禁止 console 传输和开发回码。
+Google 登录是可选能力，只有配齐 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET` 才显示入口，回调地址使用 `APP_URL` 下的 `/api/auth/callback/google`。中国大陆企业可以使用邮箱、通行密钥与双重认证，无需配置 Google。开发 console 邮件通过显式开发回码提供验证码，终端只记录结构化事件；生产禁止 console 传输和开发回码。
+
+示例配置使用 `REGISTRATION_MODE=allowlist`，新账号需先由管理员执行 `pnpm --filter @velin/web registration:access allow employee@example.com` 批准邮箱，默认七天内可注册，注册后仍须验证邮箱。`closed` 关闭注册；`open` 仅用于开发和测试。生产未配置时默认使用 allowlist，并拒绝 open。准入撤销、账号停用和审计边界见 [部署与恢复](docs/operations.md)。
+
+桌面左侧「知识库」进入[知识库工作区](docs/desktop-knowledge-workspace.md)，沿用现有账号管理个人和团队空间、结构化页面、子页面、权限与回收站。同一库内移动页面保留子树和正文；公司管理员可在「组织管理」维护成员、权限组及公司库读写授权。网页只提供认证、账号和安全管理，资料管理页面与账号入口已移除。
+
+服务端继续承载知识库 API、成员与权限组、不可变发布版本、解析、检索和原文授权。聊天引用在桌面内核对提取文本，使用当前桌面账号重新授权；团队页面从「AI 引用版本」发布、切换版本或撤回，日常编辑保留为工作稿。旧文本条目端点与旧授权表已清理。历史公司库的成员初始化、容量和权限边界见[公司成员与知识问答](docs/enterprise-knowledge.md)。
 
 macOS 和 Linux 从命令行启动的开发版不能可靠接收应用协议回跳。开发登录在系统浏览器完成后显示一次性授权码，复制并粘贴回客户端即可登录。已安装且注册 `com.velin.desktop` 协议的发布版自动回跳。
 
@@ -85,7 +91,7 @@ pnpm build
 pnpm start
 ```
 
-`pnpm build` 构建共享协议、Next.js 和桌面资源；`pnpm start` 运行构建后的 Web Node 服务。Web 部署须配置生产数据库、HTTPS `APP_URL`、SMTP、Google OAuth 与模型凭据，在受控反向代理处终止 HTTPS。只有明确的代理 IP 可以设置 `TRUSTED_PROXY_ADDRESSES`。
+`pnpm build` 构建共享协议、Next.js 和桌面资源；`pnpm start` 运行构建后的 Web Node 服务。Web 部署须配置生产数据库、HTTPS `APP_URL`、SMTP 与模型凭据，在受控反向代理处终止 HTTPS。Google OAuth 可选。只有明确的代理 IP 可以设置 `TRUSTED_PROXY_ADDRESSES`。
 
 Web 必须使用项目启动入口，以真实 socket 覆盖伪造的地址头，保护限流；不要绕过它直接运行 `next start/dev`。此部署方式不使用 standalone 输出或 serverless 函数，部署取舍见 [模块与职责](docs/architecture.md)。桌面构建产物位于 `apps/desktop/dist` 与 `dist-electron`，安装包与未签名测试目录分别通过 `package:release`、`package:dir` 生成；正式包随 Main 固定 HTTPS 服务来源，并要求签名、公证及更新源配置，见 [部署与恢复](docs/operations.md)。
 
@@ -112,12 +118,13 @@ VELIN_TEST_DATABASE_URL=postgresql://USER@localhost:5432/velin_security_test pnp
 VELIN_TEST_DATABASE_URL=postgresql://USER@localhost:5432/velin_security_test pnpm --filter @velin/web test:ocr-load
 ```
 
-`test:ocr-load` 会生成 300 页扫描 PDF，并用独立 OCR worker 跑完真实识别、缓存和进度链路；耗时较长，不包含在常规测试中。压测输出耗时、吞吐与 OCR 主 worker 的 RSS；解析子进程的 RSS 需要另外采样，不能把主 worker 采样视为总内存预算。
+`test:ocr-load` 会生成 300 页扫描 PDF，并用独立 OCR worker 调用真实 DeepSeek OCR 跑完识别、缓存和进度链路；需要可用的 `DEEPSEEK_API_KEY`，耗时较长且按页计费，不包含在常规测试中。压测输出耗时、吞吐与 OCR 主 worker 的 RSS；解析子进程的 RSS 需要另外采样，不能把主 worker 采样视为总内存预算。
 
 真实邮件投递、Google OAuth、设备通行密钥和生产代理需要对应环境验收，不能以本地测试替代。
 
 ## 维护文档
 
+- [知识工作台方案](docs/knowledge-workspace-strategy.md)、[准入记录](docs/knowledge-workspace-validation.md)、[上游维护与升级](docs/upstream-maintenance.md)
 - [模块与职责](docs/architecture.md)
 - [设计系统](docs/design-system.md)
 - [界面与交互约束](docs/interface-guidelines.md)

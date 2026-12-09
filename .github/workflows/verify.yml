@@ -50,6 +50,7 @@ jobs:
       - run: corepack prepare pnpm@12.6.0 --activate
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
+      - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm audit --prod --audit-level=low
       - run: pnpm test:ci
