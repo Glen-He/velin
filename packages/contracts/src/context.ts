@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { documentExtractionStatuses } from './attachments.js'
+import { knowledgeSourceSchema, knowledgePolicy } from './knowledge.js'
 export const historySourceSchema = z
   .object({
     conversationId: z.uuid(),
@@ -22,8 +24,12 @@ export const contextInfoSchema = z
     historySources: z.array(historySourceSchema).max(8),
     retrievalDegraded: z.boolean(),
     documentPartial: z.boolean(),
+    documentCoverage: z.enum(documentExtractionStatuses),
     documentsSummarized: z.boolean(),
     imagesLimited: z.boolean(),
+    knowledgeSources: z
+      .array(knowledgeSourceSchema)
+      .max(knowledgePolicy.sources),
     tokenUpperBound: z.number().int().nonnegative(),
     sources: z
       .array(

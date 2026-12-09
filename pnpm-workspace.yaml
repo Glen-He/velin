@@ -3,6 +3,8 @@ packages:
   - packages/*
 
 overrides:
+  # CodeMirror 扩展依赖同一份状态类型，重复实例会使运行时 instanceof 校验失败。
+  '@codemirror/state': 6.7.6
   source-map-js: 1.2.2
   brace-expansion@5: 5.0.12
   fast-uri@3: 3.1.8
@@ -16,6 +18,7 @@ allowBuilds:
   electron: true
   electron-winstaller: false
   esbuild: true
+  # officeparser 仍间接依赖 tesseract.js；项目自身不再使用本地 OCR。
   tesseract.js: false
 minimumReleaseAgeExclude:
   - nodemailer@10.0.11

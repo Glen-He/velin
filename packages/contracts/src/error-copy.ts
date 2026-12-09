@@ -23,12 +23,27 @@ const codeCopy: Readonly<Record<string, string>> = {
   PASSWORD_TOO_LONG: '密码太长，请按密码要求重新输入。',
   INVALID_CODE: '验证码不正确，请重新输入。',
   INVALID_BACKUP_CODE: '恢复码不正确，请重新输入。',
+  TOO_MANY_ATTEMPTS: '验证错误次数过多，请重新获取验证码后再试。',
+  TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE: '验证错误次数过多，请重新发起登录验证。',
+  ACCOUNT_TEMPORARILY_LOCKED:
+    '登录验证失败次数过多，账号已暂时锁定，请稍后再试。',
+  INVALID_TWO_FACTOR_COOKIE: '双重认证已过期，请返回登录重试。',
+  PASSWORD_COMPROMISED: '该密码已在公开泄露列表中出现，请更换其他密码。',
+  EMAIL_ALREADY_IN_USE: '该邮箱已被其他账号使用，请更换邮箱。',
+  EMAIL_IS_THE_SAME: '新邮箱与当前邮箱相同，请输入其他邮箱。',
   EMAIL_NOT_VERIFIED: '请先完成邮箱验证。',
   SESSION_EXPIRED: '登录已过期，请重新登录。',
+  ACCOUNT_DISABLED: '该账号已停用，请联系公司管理员。',
+  REGISTRATION_RESTRICTED: '当前未开放此账号注册，请联系公司管理员。',
 }
 
 const messageCopy: ReadonlyArray<readonly [RegExp, string]> = [
   [/too many requests|rate limit/i, codeCopy.TOO_MANY_REQUESTS],
+  [/too many attempts/i, codeCopy.TOO_MANY_ATTEMPTS],
+  [/temporarily locked/i, codeCopy.ACCOUNT_TEMPORARILY_LOCKED],
+  [/invalid two[- ]factor cookie/i, codeCopy.INVALID_TWO_FACTOR_COOKIE],
+  [/email already in use/i, codeCopy.EMAIL_ALREADY_IN_USE],
+  [/email is the same/i, codeCopy.EMAIL_IS_THE_SAME],
   [/invalid email or password/i, codeCopy.INVALID_EMAIL_OR_PASSWORD],
   [/invalid password/i, codeCopy.INVALID_PASSWORD],
   [/invalid (?:otp|verification code)/i, codeCopy.INVALID_OTP],
