@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { hashPassword } from 'better-auth/crypto'
+import { startOcrStub } from './fixtures/ocr-stub'
 
 // 仅显式启用一次性测试数据库，不能把测试数据写入用户数据库。
 const enabled = Boolean(process.env.VELIN_TEST_DATABASE_URL)
@@ -21,6 +22,10 @@ test(
   'chat history persists prompts, ownership, pagination and deletion',
   { skip: !enabled, timeout: 120_000 },
   async () => {
+    // 扫描页识别改由远端服务完成；测试用本地替身验证请求边界与文本组装。
+    const stub = startOcrStub()
+    process.env.DEEPSEEK_OCR_BASE_URL = await stub.listen()
+    process.env.DEEPSEEK_API_KEY = 'chat-history-fixture'
     const { createApiFixture } = await import('./request-api')
     const { auth } = await import('../src/lib/auth/server')
     const { databasePool: db } = await import('../src/lib/database/connection')
@@ -758,10 +763,9 @@ test(
       const mixedPrompt = mixedTurn.promptMessages.at(-1)?.content ?? ''
       assert.match(mixedPrompt, /Velin mixed PDF text page\./)
       assert.match(mixedPrompt, /This page comes from the text layer\./)
-      assert.match(mixedPrompt, /\[PDF 共 2 页；文本页 1；OCR 页 2\]/)
-      assert.match(mixedPrompt, /\[第 1 页\]/)
-      assert.match(mixedPrompt, /\[第 2 页｜OCR\]/)
-      assert.match(mixedPrompt, /This text should be extracted by unpdf/)
+      assert.doesNotMatch(mixedPrompt, /PDF 共|OCR 页|\[第 /)
+      // 混合 PDF 的扫描页同样进入提示词；识别正文由本地替身提供。
+      assert.match(mixedPrompt, /Page two body: costs fell\./)
       await finalizeAssistantMessage({
         conversationId: mixedConversationId,
         messageId: mixedTurn.assistantMessageId,
@@ -800,11 +804,12 @@ test(
         attachmentIds: [scannedId],
       })
       const scannedPrompt = scannedTurn.promptMessages.at(-1)?.content ?? ''
-      assert.match(scannedPrompt, /\[PDF 共 3 页；OCR 页 1–3/)
+      assert.doesNotMatch(scannedPrompt, /PDF 共|OCR 页|\[第 /)
       assert.match(scannedPrompt, /Page one body: revenue grew\./)
       assert.match(scannedPrompt, /Page two body: costs fell\./)
       assert.match(scannedPrompt, /Page three body: margin improved\./)
-      assert.match(scannedPrompt, /North {3,}120/)
+      // 识别服务返回 Markdown 表格，行内数值必须完整保留。
+      assert.match(scannedPrompt, /North\s*\|\s*120/)
       assert.doesNotMatch(scannedPrompt, /Velin Quarterly Report/)
       assert.doesNotMatch(scannedPrompt, /Confidential/)
       await finalizeAssistantMessage({
@@ -885,7 +890,7 @@ test(
       }
 
       for (const [value, pattern] of [
-        ['1-301', /最多 300 页/],
+        ['1-1001', /最多 1000 页/],
         ['99', /超出 PDF 范围/],
         ['abc', /格式无效/],
       ] as const) {
@@ -964,10 +969,7 @@ test(
         attachmentIds: [rangeId],
       })
       const rangePrompt = rangeTurn.promptMessages.at(-1)?.content ?? ''
-      assert.match(
-        rangePrompt,
-        /\[PDF 共 3 页；所选 OCR 页码 2；OCR 页 2；第 1、3 页为扫描页，不在所选 OCR 页码内\]/,
-      )
+      assert.doesNotMatch(rangePrompt, /PDF 共|OCR 页|\[第 /)
       assert.match(rangePrompt, /Page two body: costs fell\./)
       assert.doesNotMatch(rangePrompt, /Page one body|Page three body/)
       await finalizeAssistantMessage({
@@ -1310,8 +1312,8 @@ test(
         attachmentIds: [scanId],
       })
       const scanPrompt = scanTurn.promptMessages.at(-1)?.content ?? ''
-      assert.match(scanPrompt, /Velin PDF attachment/)
-      assert.match(scanPrompt, /This text should be extracted by unpdf/)
+      // 单页扫描件的识别正文由本地替身提供。
+      assert.match(scanPrompt, /Page one body: revenue grew\./)
       await finalizeAssistantMessage({
         conversationId: scanConversationId,
         messageId: scanTurn.assistantMessageId,
@@ -1583,8 +1585,8 @@ test(
         await db.query(
           `insert into chat_pdf_page_cache
              (user_id, sha256, engine_version, page_number, source,
-              text_content, confidence, updated_at)
-           values ($1, $2, 'prune-test', $3, 'ocr', $4, 90, $5)`,
+              text_content, updated_at)
+           values ($1, $2, 'prune-test', $3, 'ocr', $4, $5)`,
           [
             cacheOwnerId,
             cacheSha,
@@ -1598,8 +1600,8 @@ test(
         await db.query(
           `insert into chat_pdf_page_cache
              (user_id, sha256, engine_version, page_number, source,
-              text_content, confidence, updated_at)
-           values ($1, $2, 'prune-test', $3, 'ocr', $4, 90, $5)`,
+              text_content, updated_at)
+           values ($1, $2, 'prune-test', $3, 'ocr', $4, $5)`,
           [
             cacheOtherId,
             cacheOtherSha,
@@ -1644,6 +1646,7 @@ test(
       assert.equal(remainingCache.rows[0]?.count, totalCacheCount - 1)
     } finally {
       await stopOcrQueue()
+      await stub.close()
       await db.query(
         `delete from pgboss.job where data->>'attachmentId' in
            (select id::text from chat_attachment where user_id = any($1))`,

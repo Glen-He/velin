@@ -26,6 +26,20 @@ const handler = withApiBoundary(async (request) => {
     return chatJson({ message: '对话列表参数无效。' }, 400)
   const parsed = chatListRequestSchema.safeParse(Object.fromEntries(parameters))
   if (!parsed.success) return chatJson({ message: '对话列表参数无效。' }, 400)
+  if (parsed.data.search) {
+    const { createRequestLimiter } = await import('@/lib/http/rate-limit')
+    const { databasePool } = await import('@/lib/database/connection')
+    const { rateLimitedResponse } = await import('@/lib/http/response')
+    const budget = await createRequestLimiter(databasePool)(
+      `velin:chat:search:${session.user.id}`,
+      { max: 180, windowMs: 60_000 },
+    )
+    if (!budget.allowed)
+      return rateLimitedResponse(
+        budget.retryAfterSeconds,
+        '搜索过于频繁，请稍后重试。',
+      )
+  }
   return chatJson(await listConversations(session.user.id, parsed.data))
 })
 

@@ -15,6 +15,9 @@ import { databasePool } from '../database/connection'
 import { deepseek, providerUserId } from './model'
 import { chatRequestSchema } from '@velin/contracts/chat-validation'
 import { auth } from '../auth/server'
+import { isSessionActive } from '../auth/account-access'
+import { watchSession } from '../auth/session-watch'
+import { knowledgeRevisionActive } from '../enterprise/access'
 import { logger } from '../logging'
 import {
   finishChatRequest,
@@ -28,7 +31,10 @@ import {
   finalizeAssistantMessage,
   persistAssistantSnapshot,
 } from './turn'
-import { ChatAttachmentAccessError } from './attachments'
+import {
+  ChatAttachmentAccessError,
+  ChatAttachmentValidationError,
+} from './attachments'
 import { generateConversationTitle } from './title'
 
 const titleWaitMs = 1_500
@@ -97,6 +103,9 @@ export async function streamChat(httpRequest: Request) {
   if (!session) {
     return jsonResponse({ message: '请先登录后再发送消息。' }, 401)
   }
+  if (!(await isSessionActive(session.user.id, session.session.id))) {
+    return jsonResponse({ message: '登录已失效，请重新登录。' }, 401)
+  }
 
   const client = deepseek
   if (!client)
@@ -150,7 +159,10 @@ export async function streamChat(httpRequest: Request) {
       return jsonResponse({ message: '对话不存在或无权访问。' }, 404)
     }
 
-    if (error instanceof ChatAttachmentAccessError) {
+    if (
+      error instanceof ChatAttachmentAccessError ||
+      error instanceof ChatAttachmentValidationError
+    ) {
       return jsonResponse({ message: error.message }, 400)
     }
 
@@ -159,6 +171,11 @@ export async function streamChat(httpRequest: Request) {
   }
   const { assistantMessageId, titleContent } = turn
   const stream = createChatEventStream(httpRequest.signal)
+  const sessionWatch = watchSession({
+    check: () => isSessionActive(session.user.id, session.session.id),
+    signal: stream.signal,
+    onFailure: (reason) => stream.abort(reason),
+  })
   const titlePromise = titleContent
     ? generateConversationTitle({
         requestId: request.requestId,
@@ -170,6 +187,7 @@ export async function streamChat(httpRequest: Request) {
     : null
 
   const generate = async () => {
+    let knowledgeWatch: ReturnType<typeof watchSession> | undefined
     const startedAt = performance.now()
     let content = ''
     let reasoningContent = ''
@@ -235,11 +253,28 @@ export async function streamChat(httpRequest: Request) {
         requestId: request.requestId,
         model: request.model,
         timeZone: request.timeZone,
+        knowledgeDocumentIds: request.knowledgeDocumentIds,
+        systemInstruction: request.systemInstruction,
         onMemoryUpdated: () => {
           memoryUpdated = true
         },
         signal: stream.signal,
       })
+      if (prepared.knowledgeRevision) {
+        const revision = prepared.knowledgeRevision
+        if (!(await knowledgeRevisionActive(session.user.id, revision)))
+          throw new UserFacingError('公司资料或权限已变化，请重新发送。')
+        knowledgeWatch = watchSession({
+          check: () => knowledgeRevisionActive(session.user.id, revision),
+          signal: stream.signal,
+          onFailure: (reason) =>
+            stream.abort(
+              reason === 'session-revoked'
+                ? 'knowledge-changed'
+                : 'knowledge-check-failed',
+            ),
+        })
+      }
       await stream.write({
         type: 'context-ready',
         requestId: request.requestId,
@@ -339,6 +374,14 @@ export async function streamChat(httpRequest: Request) {
 
       if (!stream.signal.aborted && !outputLimited && !events.terminal)
         throw new Error('Responses stream ended before a terminal event.')
+      if (!stream.signal.aborted) {
+        try {
+          if (!(await isSessionActive(session.user.id, session.session.id)))
+            stream.abort('session-revoked')
+        } catch {
+          stream.abort('session-check-failed')
+        }
+      }
       if (stream.signal.aborted) {
         if (stream.signal.reason !== 'client-disconnected')
           throw new Error('Generation deadline exceeded.')
@@ -357,12 +400,15 @@ export async function streamChat(httpRequest: Request) {
       } else {
         status = incomplete ? 'incomplete' : 'completed'
         const title = titlePromise ? await waitForTitle(titlePromise) : null
+        stream.signal.throwIfAborted()
         terminalEvent = {
           type: 'message-complete',
           requestId: request.requestId,
           conversationId: request.conversationId,
           messageId: assistantMessageId,
           ...(title ? { title } : {}),
+          // 让客户端知道可以继续等待补发的会话标题，而不是立即结束读取。
+          ...(titlePromise && !title ? { titlePending: true } : {}),
           ...(incomplete ? { incomplete: true } : {}),
         }
       }
@@ -384,14 +430,24 @@ export async function streamChat(httpRequest: Request) {
           message:
             stream.signal.reason === 'timeout'
               ? '生成超时，请重试。'
-              : upstreamMessage(error),
+              : stream.signal.reason === 'session-revoked'
+                ? '登录已失效或账号已停用，本次生成已停止，请重新登录。'
+                : stream.signal.reason === 'session-check-failed'
+                  ? '暂时无法验证登录状态，本次生成已停止，请稍后重试。'
+                  : stream.signal.reason === 'knowledge-changed'
+                    ? '公司资料或权限已变化，本次生成已停止，请重新提问。'
+                    : stream.signal.reason === 'knowledge-check-failed'
+                      ? '暂时无法验证公司资料权限，本次生成已停止，请稍后重试。'
+                      : upstreamMessage(error),
         }
       }
     } finally {
+      sessionWatch.stop()
+      knowledgeWatch?.stop()
       await flushChain
       try {
         // 正文终态与使用记录原子提交后，客户端才能获知完成并发送下一轮。
-        await finalizeAssistantMessage({
+        const finalized = await finalizeAssistantMessage({
           conversationId: request.conversationId,
           messageId: assistantMessageId,
           requestId: request.requestId,
@@ -401,6 +457,16 @@ export async function streamChat(httpRequest: Request) {
           inputTokens,
           outputTokens,
         })
+        if (finalized.knowledgeChanged) {
+          status = 'failed'
+          terminalEvent = {
+            type: 'error',
+            requestId: request.requestId,
+            conversationId: request.conversationId,
+            messageId: assistantMessageId,
+            message: '公司资料或权限已变化，本轮回复未完成，请重新提问。',
+          }
+        }
       } catch (error) {
         status = 'failed'
         logger.error('chat.persistence_failed', { error })
@@ -417,29 +483,57 @@ export async function streamChat(httpRequest: Request) {
           },
         )
       }
-      if (terminalEvent?.type === 'error' && memoryUpdated)
-        terminalEvent = {
-          ...terminalEvent,
-          message:
-            `记忆已更新，但本轮回复未完成。${terminalEvent.message}`.slice(
-              0,
-              200,
-            ),
+      try {
+        if (
+          terminalEvent?.type === 'error' &&
+          stream.signal.reason === 'session-revoked'
+        ) {
+          terminalEvent = { ...terminalEvent, code: 'SESSION_EXPIRED' }
         }
-      if (terminalEvent) await stream.write(terminalEvent).catch(() => {})
-      await stream.close()
-      logger.info('chat.generation_finished', {
-        generationId: request.requestId,
-        model: request.model,
-        outcome: status,
-        durationMs: Math.round(performance.now() - startedAt),
-        inputTokens: inputTokens ?? null,
-        outputTokens: outputTokens ?? null,
-      })
+        if (terminalEvent?.type === 'error' && memoryUpdated)
+          terminalEvent = {
+            ...terminalEvent,
+            message:
+              `记忆已更新，但本轮回复未完成。${terminalEvent.message}`.slice(
+                0,
+                200,
+              ),
+          }
+        if (terminalEvent) await stream.write(terminalEvent).catch(() => {})
+        logger.info('chat.generation_finished', {
+          generationId: request.requestId,
+          model: request.model,
+          outcome: status,
+          durationMs: Math.round(performance.now() - startedAt),
+          inputTokens: inputTokens ?? null,
+          outputTokens: outputTokens ?? null,
+        })
+        // 标题慢于正文时不拖住完成事件；等落库后再补一条会话级事件，避免侧栏长期显示旧标题。
+        if (
+          titlePromise &&
+          terminalEvent?.type === 'message-complete' &&
+          !terminalEvent.title &&
+          !stream.signal.aborted
+        ) {
+          const lateTitle = await titlePromise.catch(() => null)
+          if (lateTitle && !stream.signal.aborted)
+            await stream
+              .write({
+                type: 'conversation-title',
+                requestId: request.requestId,
+                conversationId: request.conversationId,
+                title: lateTitle,
+              })
+              .catch(() => {})
+        }
+      } finally {
+        // 任何未预期异常都必须结束响应流，不能让客户端等待到传输超时。
+        await stream.close()
+      }
     }
   }
   void generate().catch((error: unknown) =>
-    logger.error('chat.persistence_failed', { error }),
+    logger.error('chat.generation_crashed', { error }),
   )
   return stream.response
 }

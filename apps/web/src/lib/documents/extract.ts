@@ -4,6 +4,19 @@ import { normalizeDocumentText } from '../chat/text'
 import { validateArchive } from './archive'
 import { truncateText } from '@velin/contracts/policy'
 
+export type ExtractedDocument = {
+  text: string
+  extractionStatus: 'complete' | 'partial'
+}
+
+function boundedText(text: string): ExtractedDocument {
+  return {
+    text: truncateText(text, attachmentLimits.characters),
+    extractionStatus:
+      text.length > attachmentLimits.characters ? 'partial' : 'complete',
+  }
+}
+
 function decodeText(bytes: Uint8Array) {
   const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
   if (decoded.includes('\u0000')) {
@@ -20,9 +33,7 @@ function decodeText(bytes: Uint8Array) {
     throw new Error('文件内容不是可读取的文本。')
   }
 
-  return normalized.length > attachmentLimits.characters
-    ? `${truncateText(normalized, attachmentLimits.characters)}\n\n[内容过长，已截断]`
-    : normalized
+  return boundedText(normalized)
 }
 
 function hasBytes(bytes: Uint8Array, offset: number, values: number[]) {
@@ -82,13 +93,12 @@ async function extractXlsxText(bytes: Uint8Array) {
       const cells: string[] = []
       let hasValue = false
       for (let column = 1; column <= columnLimit; column += 1) {
-        const text = truncateText(
-          sheet
-            .getCell(rowNumber, column)
-            .text.replace(/[\t\r\n]+/g, ' ')
-            .trim(),
-          attachmentLimits.xlsxCellCharacters,
-        )
+        const original = sheet
+          .getCell(rowNumber, column)
+          .text.replace(/[\t\r\n]+/g, ' ')
+          .trim()
+        const text = truncateText(original, attachmentLimits.xlsxCellCharacters)
+        if (text.length < original.length) truncated = true
         if (text) hasValue = true
         cells.push(text)
       }
@@ -98,20 +108,21 @@ async function extractXlsxText(bytes: Uint8Array) {
 
     if (sheet.rowCount > rowLimit || sheet.columnCount > columnLimit) {
       truncated = true
-      addLine(`[工作表 ${sheet.name} 内容已截断]`)
     }
   }
 
   if (workbook.worksheets.length > sheetLimit) {
     truncated = true
-    addLine('[工作表数量过多，已截断]')
   }
 
   const normalized = normalizeDocumentText(lines.join('\n'))
   if (!normalized) {
     throw new Error('Excel 文件没有可读取的文本内容。')
   }
-  return truncated ? `${normalized}\n\n[Excel 内容已截断]` : normalized
+  return {
+    text: normalized,
+    extractionStatus: truncated ? 'partial' : 'complete',
+  } satisfies ExtractedDocument
 }
 
 const officeFileTypes: Partial<Record<string, SupportedFileType>> = {
@@ -126,6 +137,11 @@ const officeFileTypes: Partial<Record<string, SupportedFileType>> = {
   'application/rtf': 'rtf',
   'application/epub+zip': 'epub',
   'application/x-tex': 'tex',
+}
+
+// 压缩办公文档必须整份读取才能校验条目与解析；纯文本只读足够覆盖输出上限的前缀。
+export function needsFullDocumentBytes(mimeType: string) {
+  return mimeType === xlsxMimeType || officeFileTypes[mimeType] !== undefined
 }
 
 async function extractOfficeDocumentText(
@@ -150,9 +166,7 @@ async function extractOfficeDocumentText(
   if (!normalized) {
     throw new Error('文档没有可读取的文本内容。')
   }
-  return normalized.length > attachmentLimits.characters
-    ? `${truncateText(normalized, attachmentLimits.characters)}\n\n[文档内容已截断]`
-    : normalized
+  return boundedText(normalized)
 }
 
 export async function extractAttachmentText(

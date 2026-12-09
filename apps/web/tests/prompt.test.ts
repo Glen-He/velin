@@ -51,10 +51,12 @@ test('recent context preserves alternating messages and complete latest turn', (
 test('Chinese retrieval indexes internal words and document pages including the tail', () => {
   assert.ok(retrievalTerms('请核对合同终止条款').includes('终止'))
   const chunks = splitDocument(
-    '[第 1 页]\n' + '开头'.repeat(1500) + '\n[第 28 页]\n尾部证据 SUPERVALUE',
+    '开头'.repeat(1500) + '\n尾部证据 SUPERVALUE',
+    28,
   )
   assert.ok(chunks.length > 3)
   assert.equal(chunks.at(-1)?.page, 28)
+  assert.equal(splitDocument('[第 999 页]用户正文')[0]?.page, null)
   assert.ok(chunks.at(-1)?.terms.includes('supervalue'))
   assert.ok(chunks.every((item) => item.content.length <= 1000))
   const unicode = splitDocument('头'.repeat(999) + '😀证据'.repeat(600))

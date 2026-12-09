@@ -8,18 +8,51 @@ export const attachmentLimits = {
   archiveBytes: 64 * 1024 * 1024,
   archiveEntryBytes: 16 * 1024 * 1024,
   archiveEntries: 5_000,
-  processingTimeoutMs: 60_000,
-  fileBytes: 20 * 1024 * 1024,
+  documentProcessingTimeoutMs: 10 * 60_000,
+  pdfProcessingTimeoutMs: 15 * 60_000,
+  // 扫描页交给远端 OCR 服务按页识别；预算覆盖常见长文档，超出后暂停并可续识别。
+  pdfOcrBudgetMs: 30 * 60_000,
+  // 远端 OCR 每账号 15 个并发任务；单个附件任务最多占用 3 个，留出其他用户与重试的余量。
+  pdfOcrConcurrency: 3,
+  // 每次隔离进程渲染的页数上限，渲染结果在内存中按批交给识别请求。
+  pdfOcrRenderPages: 8,
+  pdfOcrPageImageBytes: 8 * 1024 * 1024,
+  pdfOcrPageImageDimension: 2_400,
+  // 单文件上限对齐主流桌面助手（ChatGPT 512MB、Claude 500MB）。
+  fileBytes: 512 * 1024 * 1024,
   imageBytes: 5 * 1024 * 1024,
-  requestBytes: 21 * 1024 * 1024,
+  uploadTimeoutMs: 30 * 60_000,
+  // 未发送附件保留在数据库中；配额按 5 个最大文件预留，发送后源文件立即清除。
+  pendingBytes: 2.5 * 1024 * 1024 * 1024,
   characters: 100_000,
-  pdfPages: 300,
-  pdfOcrPages: 300,
+  pdfPages: 1_000,
+  pdfOcrPages: 1_000,
   xlsxSheets: 20,
   xlsxRows: 1_000,
   xlsxColumns: 50,
   xlsxCellCharacters: 1_000,
   thumbnailCharacters: 1_000_000,
+} as const
+
+export function formatByteSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB'] as const
+  let value = bytes / 1024
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2
+  return `${Number(value.toFixed(digits))} ${units[unit]}`
+}
+
+// 附件以原始二进制流上传，元数据放在请求头里，避免 multipart 在服务端整包缓冲。
+export const attachmentUploadHeaders = {
+  accountId: 'x-velin-account-id',
+  fileName: 'x-velin-file-name',
+  pageRange: 'x-velin-page-range',
+  conversationId: 'x-velin-conversation-id',
 } as const
 
 const documentTypes = [
@@ -95,6 +128,14 @@ export const imageExtensions: readonly string[] = imageTypes.flatMap(
 
 export type MessageAttachmentKind = 'file' | 'image'
 
+export const documentExtractionStatuses = [
+  'complete',
+  'partial',
+  'unknown',
+] as const
+export type DocumentExtractionStatus =
+  (typeof documentExtractionStatuses)[number]
+
 export type MessageAttachmentStatus =
   | 'processing'
   | 'ready'
@@ -104,6 +145,7 @@ export type MessageAttachmentStatus =
 export type MessageAttachmentProgress = {
   completed: number
   total: number
+  failed?: number
 }
 
 export type MessageAttachment = {
@@ -113,6 +155,7 @@ export type MessageAttachment = {
   mimeType: string
   sizeBytes: number
   status: MessageAttachmentStatus
+  extractionStatus?: DocumentExtractionStatus
   thumbnail?: string
   pageCount?: number
   ocrPageRange?: string
@@ -138,7 +181,7 @@ export function parseOcrPageRange(
     .split(',')
   for (const rawPart of parts) {
     const part = rawPart.trim()
-    const match = /^(\d{1,3})(?:\s*-\s*(\d{1,3}))?$/.exec(part)
+    const match = /^(\d{1,4})(?:\s*-\s*(\d{1,4}))?$/.exec(part)
     if (!match) return { ok: false, error: 'format' }
     const start = Number(match[1])
     const end = match[2] ? Number(match[2]) : start
@@ -152,6 +195,7 @@ export function parseOcrPageRange(
     }
     const from = Math.min(start, end)
     const to = Math.max(start, end)
+    if (to > attachmentLimits.pdfPages) return { ok: false, error: 'limit' }
     for (let page = from; page <= to; page += 1) {
       pages.add(page)
       if (pages.size > attachmentLimits.pdfOcrPages) {
@@ -199,8 +243,4 @@ export function isImageMimeType(mimeType: string) {
 
 export function isImageAttachmentName(name: string) {
   return isImageMimeType(attachmentMimeType(name) ?? '')
-}
-
-export function isSupportedAttachmentName(name: string) {
-  return attachmentMimeType(name) !== null
 }

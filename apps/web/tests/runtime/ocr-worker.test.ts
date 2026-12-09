@@ -1,3 +1,9 @@
+import { storeTestAttachment as storeAttachment } from '../fixtures/attachment'
+import {
+  ocrStubPageText,
+  ocrStubReply,
+  startOcrStub,
+} from '../fixtures/ocr-stub'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -7,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 
 const enabled = Boolean(process.env.VELIN_TEST_DATABASE_URL)
+
 if (enabled) {
   const url = new URL(process.env.VELIN_TEST_DATABASE_URL!)
   assert.match(url.pathname, /^\/velin_.*test$/)
@@ -17,6 +24,7 @@ if (enabled) {
   process.env.PASSKEY_RP_ID = 'localhost'
   process.env.NODE_ENV = 'test'
   process.env.EMAIL_TRANSPORT = 'console'
+  process.env.DEEPSEEK_API_KEY = 'ocr-runtime-fixture'
 }
 
 async function waitUntil<T>(
@@ -39,18 +47,18 @@ test(
     timeout: 240_000,
   },
   async (context) => {
+    const stub = startOcrStub()
+    process.env.DEEPSEEK_OCR_BASE_URL = await stub.listen()
     const { auth } = await import('../../src/lib/auth/server')
     const { databasePool: db } = await import(
       '../../src/lib/database/connection'
     )
     const {
-      storeAttachment,
       reprocessAttachment,
       cancelAttachmentProcessing,
       loadAttachmentStatus,
     } = await import('../../src/lib/chat/attachments')
     const { processPdfAttachment } = await import('../../src/lib/ocr/process')
-    const { PdfOcrSession } = await import('../../src/lib/ocr/pdf')
     const { getOcrQueue, ocrQueueName, stopOcrQueue } = await import(
       '../../src/lib/ocr/queue'
     )
@@ -127,19 +135,15 @@ test(
     try {
       await context.test(
         'cancel fences an in-flight page and stale generation',
-        async (subtest) => {
+        async () => {
           const item = await fixture()
           const entered = Promise.withResolvers<void>()
           const released = Promise.withResolvers<void>()
-          const recognition = subtest.mock.method(
-            PdfOcrSession.prototype,
-            'recognize',
-            async () => {
-              entered.resolve()
-              await released.promise
-              return { text: 'Stale page must not be saved.', confidence: 99 }
-            },
-          )
+          stub.respond(async (page) => {
+            entered.resolve()
+            await released.promise
+            return ocrStubReply(ocrStubPageText(page))
+          })
           const processing = processPdfAttachment(
             item.attachmentId,
             item.generation,
@@ -177,13 +181,13 @@ test(
           } finally {
             released.resolve()
             await processing
-            recognition.mock.restore()
           }
           const rows = await db.query(
             'select 1 from chat_attachment_page where attachment_id = $1',
             [item.attachmentId],
           )
           assert.equal(rows.rowCount, 0)
+          stub.respond((page) => ocrStubReply(ocrStubPageText(page)))
           await processPdfAttachment(item.attachmentId, item.generation)
           assert.equal(
             (await loadAttachmentStatus(item.userId, item.attachmentId))
@@ -211,6 +215,14 @@ test(
         async () => {
           const item = await fixture()
           const boss = await getOcrQueue()
+          // 只放行第一页，其余请求挂起，保证被杀进程已提交部分页但任务尚未结束。
+          const held = Promise.withResolvers<void>()
+          let served = 0
+          stub.respond(async (page) => {
+            served += 1
+            if (served > 1) await held.promise
+            return ocrStubReply(ocrStubPageText(page))
+          })
           await db.query(
             'update pgboss.job set retry_delay = 0 where name = $1 and id = $2',
             [ocrQueueName, item.generation],
@@ -231,6 +243,7 @@ test(
             (result) => (result.rowCount ?? 0) > 0,
           )
           await stopChild(first.child, 'SIGKILL')
+          held.resolve()
           assert.equal(
             (await loadAttachmentStatus(item.userId, item.attachmentId))
               ?.status,
@@ -279,26 +292,21 @@ test(
       )
 
       await context.test(
-        'transient failures retry and exhausted jobs leave processing',
-        async (subtest) => {
+        'transient upstream failures retry and exhausted pages fail',
+        async () => {
           const item = await fixture()
           const boss = await getOcrQueue()
           await db.query(
             'update pgboss.job set retry_delay = 0 where name = $1 and id = $2',
             [ocrQueueName, item.generation],
           )
-          const createSession = PdfOcrSession.create.bind(PdfOcrSession)
-          let calls = 0
-          const creation = subtest.mock.method(
-            PdfOcrSession,
-            'create',
-            async () => {
-              calls += 1
-              if (calls === 1)
-                throw new Error('Simulated transient worker failure.')
-              return createSession()
-            },
-          )
+          let attempts = 0
+          stub.respond((page) => {
+            attempts += 1
+            return attempts <= 2
+              ? { status: 503, body: { error: { type: 'server_error' } } }
+              : ocrStubReply(ocrStubPageText(page))
+          })
           await startOcrWorker()
           const ready = await waitUntil(
             () => loadAttachmentStatus(item.userId, item.attachmentId),
@@ -306,42 +314,38 @@ test(
               attachment?.status === 'ready' || attachment?.status === 'failed',
           )
           assert.equal(ready?.status, 'ready', ready?.ocrError)
-          const job = await waitUntil(
-            () => boss.getJobById(ocrQueueName, item.generation),
-            (value) => value?.state === 'completed',
-          )
-          assert.equal(job?.retryCount, 1)
-          creation.mock.restore()
+          assert.ok(attempts >= 3)
 
-          const failingCreation = subtest.mock.method(
-            PdfOcrSession,
-            'create',
-            async () => {
-              throw new Error('Simulated persistent worker failure.')
-            },
-          )
-          const failedItem = await fixture()
+          const failingItem = await fixture()
           await db.query(
             'update pgboss.job set retry_delay = 0 where name = $1 and id = $2',
-            [ocrQueueName, failedItem.generation],
+            [ocrQueueName, failingItem.generation],
           )
+          stub.respond(() => ({
+            status: 503,
+            body: { error: { type: 'server_error' } },
+          }))
           const failed = await waitUntil(
             () =>
-              loadAttachmentStatus(failedItem.userId, failedItem.attachmentId),
-            (attachment) => attachment?.status === 'failed',
+              loadAttachmentStatus(
+                failingItem.userId,
+                failingItem.attachmentId,
+              ),
+            (attachment) =>
+              attachment?.status === 'ready' || attachment?.status === 'failed',
           )
-          assert.match(failed?.ocrError ?? '', /重试/)
-          assert.equal(
-            (await boss.getJobById(ocrQueueName, failedItem.generation))
-              ?.retryCount,
-            1,
+          assert.equal(failed?.status, 'failed', failed?.ocrError)
+          assert.match(failed?.ocrError ?? '', /未能识别出文本/)
+          await waitUntil(
+            () => boss.getJobById(ocrQueueName, failingItem.generation),
+            (value) => value?.state === 'completed',
           )
-          failingCreation.mock.restore()
         },
       )
     } finally {
       for (const child of children) await stopChild(child, 'SIGKILL')
       await stopOcrQueue()
+      await stub.close()
       await db.query(
         `delete from pgboss.job where data->>'attachmentId' in (select id::text from chat_attachment where user_id = any($1))`,
         [users],

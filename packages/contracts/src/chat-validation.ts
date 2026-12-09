@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { contextInfoSchema } from './context.js'
-import { attachmentLimits } from './attachments.js'
+import { attachmentLimits, documentExtractionStatuses } from './attachments.js'
 import {
   chatModels,
   defaultChatModel,
@@ -48,6 +48,7 @@ export const messageAttachmentSchema = z
     mimeType: z.string().min(1).max(100),
     sizeBytes: z.number().int().nonnegative(),
     status: z.enum(['processing', 'ready', 'failed', 'canceled']),
+    extractionStatus: z.enum(documentExtractionStatuses).optional(),
     thumbnail: z.string().max(attachmentLimits.thumbnailCharacters).optional(),
     pageCount: z.number().int().positive().optional(),
     ocrPageRange: z.string().max(120).optional(),
@@ -56,6 +57,7 @@ export const messageAttachmentSchema = z
       .object({
         completed: z.number().int().nonnegative(),
         total: z.number().int().nonnegative(),
+        failed: z.number().int().nonnegative().optional(),
       })
       .strict()
       .optional(),
@@ -103,6 +105,20 @@ const chatRequestBodySchema = z
         (ids) => new Set(ids).size === ids.length,
         '附件列表不能包含重复项。',
       ),
+    knowledgeDocumentIds: z
+      .array(z.uuid())
+      .max(3)
+      .optional()
+      .refine(
+        (ids) => !ids || new Set(ids).size === ids.length,
+        '关联的知识库页面不能重复。',
+      ),
+    systemInstruction: z
+      .string()
+      .trim()
+      .max(1500)
+      .refine(isValidStorageText)
+      .optional(),
   })
   .strict()
 
@@ -212,6 +228,10 @@ export const chatAttachmentUploadRequestSchema = z
   })
   .strict()
 
+export const chatAttachmentUploadCancelSchema = z
+  .object({ uploadId: z.uuid() })
+  .strict()
+
 export const chatPendingAttachmentsRequestSchema = z
   .object({ conversationId: z.uuid().optional() })
   .strict()
@@ -278,7 +298,15 @@ export const chatEventSchema = z.discriminatedUnion('type', [
       ...messageBase,
       type: z.literal('message-complete'),
       title: z.string().min(1).max(200).optional(),
+      titlePending: z.boolean().optional(),
       incomplete: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ...eventBase,
+      type: z.literal('conversation-title'),
+      title: z.string().min(1).max(200),
     })
     .strict(),
   z.object({ ...eventBase, type: z.literal('message-stopped') }).strict(),
@@ -287,6 +315,7 @@ export const chatEventSchema = z.discriminatedUnion('type', [
       ...eventBase,
       type: z.literal('error'),
       messageId: z.uuid().optional(),
+      code: z.literal('SESSION_EXPIRED').optional(),
       message: z.string().min(1).max(200),
     })
     .strict(),

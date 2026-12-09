@@ -32,7 +32,10 @@ test(
       finalizeAssistantMessage,
       persistAssistantSnapshot,
     } = await import('../src/lib/chat/turn')
-    const { stopOcrQueue } = await import('../src/lib/ocr/queue')
+    const { drainContextOutbox, contextQueueName } = await import(
+      '../src/lib/chat/context-jobs'
+    )
+    const { getOcrQueue, stopOcrQueue } = await import('../src/lib/ocr/queue')
     const users: string[] = []
     async function identity() {
       const id = crypto.randomUUID()
@@ -157,6 +160,38 @@ test(
             ).rows[0].content,
             'saved answer',
           )
+          // 回复终态与待投递任务原子提交；此时还没有 worker 投递。
+          const outbox = await db.query<{ dispatched_at: Date | null }>(
+            'select dispatched_at from chat_context_outbox where message_id = $1',
+            [current.assistantMessageId],
+          )
+          assert.equal(outbox.rows[0]?.dispatched_at, null)
+        },
+      )
+      await suite.test(
+        'context outbox dispatches pending maintenance and marks it dispatched',
+        async () => {
+          const current = await turn(await identity())
+          await finalizeAssistantMessage({
+            conversationId: current.conversationId,
+            messageId: current.assistantMessageId,
+            requestId: current.requestId,
+            content: 'outbox answer',
+            reasoning: '',
+            status: 'completed',
+          })
+          assert.ok((await drainContextOutbox(50)) >= 1)
+          const outbox = await db.query<{ dispatched_at: Date | null }>(
+            'select dispatched_at from chat_context_outbox where message_id = $1',
+            [current.assistantMessageId],
+          )
+          assert.ok(outbox.rows[0]?.dispatched_at)
+          const boss = await getOcrQueue()
+          const job = await boss.getJobById(
+            contextQueueName,
+            current.assistantMessageId,
+          )
+          assert.equal(job?.name, contextQueueName)
         },
       )
       await suite.test(

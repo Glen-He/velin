@@ -1,3 +1,4 @@
+import { storeTestAttachment as storeAttachment } from './fixtures/attachment'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -33,7 +34,7 @@ test(
     const { loadConversation, deleteConversation } = await import(
       '../src/lib/chat/history'
     )
-    const { storeAttachment, deletePendingAttachment } = await import(
+    const { deletePendingAttachment } = await import(
       '../src/lib/chat/attachments'
     )
     const { beginChatTurn: persistChatTurn, finalizeAssistantMessage } =
@@ -556,6 +557,114 @@ test(
             await locker.query('rollback')
             locker.release()
             await reader?.cancel()
+            Object.defineProperty(deepseek.responses, 'create', {
+              configurable: true,
+              value: original,
+            })
+          }
+        },
+      )
+
+      await suite.test(
+        'a slow title is delivered after the reply completes without delaying it',
+        async () => {
+          assert.ok(deepseek)
+          const original = deepseek.responses.create
+          let releaseTitle!: () => void
+          const titleGate = new Promise<void>((resolve) => {
+            releaseTitle = resolve
+          })
+          Object.defineProperty(deepseek.responses, 'create', {
+            configurable: true,
+            value: async (input: {
+              stream?: boolean
+              instructions?: string
+            }) => {
+              const completed = (value: unknown) => ({
+                id: 'auxiliary',
+                status: 'completed',
+                output_text: JSON.stringify(value),
+                output: [],
+              })
+              if (!input.stream) {
+                if (input.instructions?.includes('对话标题')) {
+                  await titleGate
+                  return {
+                    id: 'title',
+                    status: 'completed',
+                    output_text: '迟到标题',
+                    output: [],
+                  }
+                }
+                if (input.instructions?.includes('改写历史聊天检索查询'))
+                  return completed({ queries: [], after: null, before: null })
+                if (input.instructions?.includes('选择对当前问题'))
+                  return completed({ evidence: [] })
+                if (input.instructions?.includes('压缩对话历史'))
+                  return completed({ summary: '保留历史约束。' })
+                return completed({ entries: [] })
+              }
+              return (async function* () {
+                yield {
+                  type: 'response.created',
+                  sequence_number: 0,
+                  response: { id: 'fixture' },
+                }
+                yield {
+                  type: 'response.output_text.delta',
+                  sequence_number: 1,
+                  delta: 'answer',
+                }
+                yield {
+                  type: 'response.completed',
+                  sequence_number: 2,
+                  response: {
+                    id: 'fixture',
+                    status: 'completed',
+                    output: [],
+                    usage: { input_tokens: 3, output_tokens: 4 },
+                  },
+                }
+              })()
+            },
+          })
+          const reader = (
+            await streamChat(
+              new Request('http://localhost:3000/api/chat/stream', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie },
+                body: JSON.stringify({
+                  requestId: crypto.randomUUID(),
+                  conversationId: crypto.randomUUID(),
+                  userMessageId: crypto.randomUUID(),
+                  content: '第一条消息',
+                  model: 'deepseek-flash',
+                  reasoningEffort: 'none',
+                }),
+              }),
+            )
+          ).body!.getReader()
+          const decoder = new TextDecoder()
+          let events = ''
+          try {
+            while (!events.includes('message-complete')) {
+              const chunk = await reader.read()
+              if (chunk.done) break
+              events += decoder.decode(chunk.value)
+            }
+            assert.match(events, /message-complete/)
+            assert.doesNotMatch(events, /conversation-title/)
+            releaseTitle()
+            while (true) {
+              const chunk = await reader.read()
+              if (chunk.done) break
+              events += decoder.decode(chunk.value)
+            }
+            assert.match(events, /"type":"conversation-title"/)
+            assert.match(events, /迟到标题/)
+          } finally {
+            releaseTitle()
+            await reader.cancel()
             Object.defineProperty(deepseek.responses, 'create', {
               configurable: true,
               value: original,

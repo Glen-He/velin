@@ -5,12 +5,8 @@ const config: NextConfig = {
   poweredByHeader: false,
   devIndicators: false,
   transpilePackages: ['@velin/ui', '@velin/contracts'],
-  // OCR 语言包由 Node 读取本地数据，不能把训练文件当作 Route 模块打包。
-  serverExternalPackages: [
-    'pg-boss',
-    '@tesseract.js-data/eng',
-    '@tesseract.js-data/chi_sim',
-  ],
+  // PDF 页面渲染依赖原生 canvas，不能被打包进 Route 模块。
+  serverExternalPackages: ['pg-boss', '@napi-rs/canvas'],
   distDir: process.env.NODE_ENV === 'development' ? '.next-dev' : '.next',
   typescript: {
     tsconfigPath:

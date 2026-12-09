@@ -1,10 +1,20 @@
+import type { OrganizationCommand, OrganizationResult } from './organization.js'
 import type {
-  ChatAttachmentCancelRequest,
+  WorkspaceCommand,
+  WorkspaceResult,
+} from './knowledge-workspace.js'
+import type {
+  KnowledgeAsset,
+  KnowledgeAssetData,
+  KnowledgeAssetKind,
+} from './knowledge-asset.js'
+import type {
   ChatAttachmentDeleteRequest,
   ChatAttachmentPickRequest,
   ChatAttachmentPickResult,
-  ChatAttachmentReprocessRequest,
   ChatAttachmentStatusRequest,
+  ChatAttachmentUploadCancelRequest,
+  ChatAttachmentUploadProgress,
   ChatAttachmentUploadRequest,
   ChatEvent,
   ChatPendingAttachmentsRequest,
@@ -37,12 +47,45 @@ import type {
 } from './auth-protocol.js'
 
 export type ChatEventListener = (event: ChatEvent) => void
+export type ChatAttachmentUploadProgressListener = (
+  event: ChatAttachmentUploadProgress,
+) => void
 export type FullScreenStateListener = (isFullScreen: boolean) => void
 export type AppMenuActionListener = (action: AppMenuAction) => void
 export type AuthStateListener = (state: AuthState) => void
 export type AuthErrorListener = (error: AuthError) => void
 
 export type VelinApi = {
+  organization: {
+    execute: (
+      accountId: string,
+      command: OrganizationCommand,
+    ) => Promise<OrganizationResult>
+  }
+  knowledge: {
+    execute: (
+      accountId: string,
+      command: WorkspaceCommand,
+    ) => Promise<WorkspaceResult>
+    uploadAsset: (
+      accountId: string,
+      input: {
+        baseId: string
+        documentId: string
+        kind: KnowledgeAssetKind
+        file: File
+      },
+    ) => Promise<KnowledgeAsset>
+    readAsset: (
+      accountId: string,
+      assetId: string,
+    ) => Promise<KnowledgeAssetData>
+    saveAsset: (
+      accountId: string,
+      assetId: string,
+      name: string,
+    ) => Promise<boolean>
+  }
   memory: {
     read: () => Promise<MemoryState>
     update: (action: MemoryAction) => Promise<MemoryState>
@@ -88,15 +131,15 @@ export type VelinApi = {
     uploadAttachment: (
       request: ChatAttachmentUploadRequest,
     ) => Promise<MessageAttachment>
-    reprocessAttachment: (
-      request: ChatAttachmentReprocessRequest,
-    ) => Promise<MessageAttachment>
+    cancelAttachmentUpload: (
+      request: ChatAttachmentUploadCancelRequest,
+    ) => Promise<void>
+    subscribeAttachmentUploadProgress: (
+      listener: ChatAttachmentUploadProgressListener,
+    ) => () => void
     getAttachmentStatus: (
       request: ChatAttachmentStatusRequest,
     ) => Promise<MessageAttachment>
-    cancelAttachmentProcessing: (
-      request: ChatAttachmentCancelRequest,
-    ) => Promise<void>
     deleteAttachment: (request: ChatAttachmentDeleteRequest) => Promise<void>
     subscribe: (listener: ChatEventListener) => () => void
   }
@@ -104,6 +147,11 @@ export type VelinApi = {
     subscribe: (listener: AppMenuActionListener) => () => void
   }
   window: {
+    platform: 'darwin' | 'win32' | 'linux'
+    subscribeUnsavedCloseRequest: (listener: () => void) => () => void
+    discardAndClose: () => Promise<void>
+    cancelUnsavedClose: () => Promise<void>
+    checkForUpdates: () => Promise<void>
     getFullScreenState: () => Promise<boolean>
     subscribeFullScreenState: (listener: FullScreenStateListener) => () => void
   }

@@ -183,6 +183,25 @@ test('parent cancellation and broken streams never reach application parsing', a
   assert.equal(broken.status, 400)
 })
 
+test('an aborted request reports cancellation even when its body also failed', async () => {
+  const controller = new AbortController()
+  const request = new Request('http://localhost/api/chat/stream', {
+    method: 'POST',
+    signal: controller.signal,
+    body: new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.error(new Error('Truncated source.'))
+      },
+    }),
+    duplex: 'half',
+  } as RequestInit)
+  controller.abort()
+  const result = await limitRequestBody(request)
+  assert.ok(result instanceof Response)
+  assert.equal(result.status, 408)
+  assert.equal((await result.json()).error, 'request_cancelled')
+})
+
 test('fragmented bodies preserve every byte across coalesced buffer boundaries', async () => {
   const original = Uint8Array.from(
     { length: 150_003 },

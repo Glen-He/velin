@@ -1,7 +1,7 @@
 import 'server-only'
 import { config } from '../config'
 import { databasePool } from '../database/connection'
-import type { PoolClient } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 
 export type ChatLimitReason =
   | 'duplicate'
@@ -37,15 +37,23 @@ export async function expireChatRequests(
   )
 }
 
+// 默认共享进程连接池；多实例测试用独立连接池验证数据库层的互斥与额度原子性。
 export async function reserveChatRequest(
   userId: string,
   requestId: string,
   model: string,
+  pool: Pick<Pool, 'connect'> = databasePool,
 ): Promise<ChatLimitReason | null> {
-  const client = await databasePool.connect()
+  const client = await pool.connect()
+  let inTransaction = false
+  const commit = async () => {
+    await client.query('commit')
+    inTransaction = false
+  }
 
   try {
     await client.query('begin')
+    inTransaction = true
     // 先等待当前账号，再通过有条件的原子 upsert 预留全局日额度。
     // 一个账号被锁住时，不能持有全局锁并阻塞其他账号。
     await client.query('select id from "user" where id = $1 for update', [
@@ -58,7 +66,7 @@ export async function reserveChatRequest(
       [requestId],
     )
     if (duplicate.rowCount) {
-      await client.query('commit')
+      await commit()
       return 'duplicate'
     }
 
@@ -85,7 +93,7 @@ export async function reserveChatRequest(
     )
     const count = counts.rows[0]
     const reason: ChatLimitReason | null =
-      Number(count.active) >= 1
+      Number(count.active) >= config.chat.maxConcurrentPerUser
         ? 'busy'
         : Number(count.minute) >= config.chat.minuteLimitPerUser
           ? 'minute'
@@ -94,7 +102,7 @@ export async function reserveChatRequest(
             : null
 
     if (reason) {
-      await client.query('commit')
+      await commit()
       return reason
     }
 
@@ -106,7 +114,7 @@ export async function reserveChatRequest(
       [config.chat.dailyLimitGlobal],
     )
     if (!global.rowCount) {
-      await client.query('commit')
+      await commit()
       return 'global'
     }
     await client.query(
@@ -121,10 +129,11 @@ export async function reserveChatRequest(
        values ($1, $2, $3, 'running')`,
       [requestId, userId, model],
     )
-    await client.query('commit')
+    await commit()
     return null
   } catch (error) {
-    await client.query('rollback')
+    // begin 失败或连接已断开时不再发 rollback；回滚错误不能覆盖原始原因。
+    if (inTransaction) await client.query('rollback').catch(() => {})
     if (
       error &&
       typeof error === 'object' &&

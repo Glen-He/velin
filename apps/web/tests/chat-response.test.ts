@@ -76,3 +76,18 @@ test('timeout cancels the model while preserving a final localized SSE error', a
   await stream.close()
   assert.match(await text, /生成超时/)
 })
+
+test('revocation aborts work but still delivers the terminal error and closes the stream', async () => {
+  const stream = createChatEventStream(new AbortController().signal)
+  const response = stream.response.text()
+  stream.abort('session-revoked')
+  assert.equal(stream.signal.reason, 'session-revoked')
+  await stream.write({
+    type: 'error',
+    requestId: crypto.randomUUID(),
+    conversationId: crypto.randomUUID(),
+    message: '登录已失效，本次生成已停止。',
+  })
+  await stream.close()
+  assert.match(await response, /登录已失效/)
+})

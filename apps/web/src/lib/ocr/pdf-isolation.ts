@@ -12,19 +12,27 @@ const planSchema = z.object({
       z.object({
         pageNumber: z.number().int().min(1).max(attachmentLimits.pdfPages),
         type: z.enum(['text', 'ocr', 'outside', 'empty']),
-        text: z.string().max(attachmentLimits.characters * 2),
+        text: z.string().max(attachmentLimits.characters),
       }),
     )
     .max(attachmentLimits.pdfPages),
-  requestedPages: z.array(z.number()),
-  outsideRangePages: z.array(z.number()),
-  ocrPageNumbers: z.array(z.number()),
   processablePageCount: z.number(),
+  thumbnail: z.string().max(attachmentLimits.thumbnailCharacters).optional(),
+  truncated: z.boolean().optional(),
 })
 
+// pdfjs 以文件流读取源文件，但 officeparser 仍会持有整份 PDF；按文件大小给子进程留出余量。
+function pdfWorkerHeapMb(sizeBytes: number) {
+  return Math.min(
+    6144,
+    Math.max(1024, 512 + Math.ceil(sizeBytes / (1024 * 1024)) * 4),
+  )
+}
+
 function runPdfWorker(
-  task: 'analyze' | 'images',
-  bytes: Uint8Array,
+  task: 'analyze' | 'render',
+  filePath: string,
+  sizeBytes: number,
   pages: number[] | undefined,
   signal?: AbortSignal,
 ): Promise<unknown> {
@@ -35,7 +43,7 @@ function runPdfWorker(
     }
     const child = fork(resolve(process.cwd(), 'scripts/pdf-worker.ts'), [], {
       execArgv: [
-        '--max-old-space-size=512',
+        `--max-old-space-size=${pdfWorkerHeapMb(sizeBytes)}`,
         '--conditions=react-server',
         '--import',
         'tsx',
@@ -63,7 +71,7 @@ function runPdfWorker(
     const abort = () => finish(new Error('PDF processing aborted.'))
     const timer = setTimeout(
       () => finish(new PdfOcrInputError('PDF 解析超时，请精简后重试。')),
-      attachmentLimits.processingTimeoutMs,
+      attachmentLimits.pdfProcessingTimeoutMs,
     )
     signal?.addEventListener('abort', abort, { once: true })
     child.once('message', (value: unknown) => finish(undefined, value))
@@ -73,24 +81,42 @@ function runPdfWorker(
         new PdfOcrInputError('PDF 超出解析资源限制或格式无效，请精简后重试。'),
       ),
     )
-    child.send({ task, bytes, pages }, (error) => {
+    child.send({ task, filePath, sizeBytes, pages }, (error) => {
       if (error) finish(new Error('PDF process IPC failed.'))
     })
   })
 }
 
 export async function analyzePdfIsolated(
-  bytes: Uint8Array,
+  filePath: string,
+  sizeBytes: number,
   pages?: number[],
   signal?: AbortSignal,
 ): Promise<PdfPlan> {
-  const value = await runPdfWorker('analyze', bytes, pages, signal)
+  const value = await runPdfWorker(
+    'analyze',
+    filePath,
+    sizeBytes,
+    pages,
+    signal,
+  )
   if (
     z
       .object({ ok: z.literal(false), inputError: z.literal(false) })
       .safeParse(value).success
   )
     throw new Error('PDF analysis process failed.')
+  const inputFailure = z
+    .object({
+      ok: z.literal(false),
+      inputError: z.literal(true),
+      message: z.string().min(1).max(300).optional(),
+    })
+    .safeParse(value)
+  if (inputFailure.success)
+    throw new PdfOcrInputError(
+      inputFailure.data.message ?? '无法读取该 PDF，可能已加密或格式无效。',
+    )
   const result = z
     .object({ ok: z.literal(true), plan: planSchema })
     .safeParse(value)
@@ -99,29 +125,38 @@ export async function analyzePdfIsolated(
   return result.data.plan
 }
 
-export async function extractPdfPageImagesIsolated(
-  bytes: Uint8Array,
+export async function renderPdfPagesIsolated(
+  filePath: string,
+  sizeBytes: number,
   pages: number[],
   signal?: AbortSignal,
 ) {
-  const value = await runPdfWorker('images', bytes, pages, signal)
+  const value = await runPdfWorker('render', filePath, sizeBytes, pages, signal)
   if (
     z
       .object({ ok: z.literal(false), inputError: z.literal(false) })
       .safeParse(value).success
   )
-    throw new Error('PDF image process failed.')
+    throw new Error('PDF render process failed.')
+  const inputFailure = z
+    .object({
+      ok: z.literal(false),
+      inputError: z.literal(true),
+      message: z.string().min(1).max(300).optional(),
+    })
+    .safeParse(value)
+  if (inputFailure.success)
+    throw new PdfOcrInputError(
+      inputFailure.data.message ?? '无法读取 PDF 页面图像。',
+    )
   const result = z
     .object({
       ok: z.literal(true),
-      images: z.map(z.number(), z.array(z.instanceof(Uint8Array))),
+      images: z.map(z.number(), z.instanceof(Uint8Array)),
     })
     .safeParse(value)
   if (!result.success) throw new PdfOcrInputError('无法读取 PDF 页面图像。')
   return new Map(
-    [...result.data.images].map(([page, buffers]) => [
-      page,
-      buffers.map((buffer) => Buffer.from(buffer)),
-    ]),
+    [...result.data.images].map(([page, image]) => [page, Buffer.from(image)]),
   )
 }

@@ -60,6 +60,16 @@ export function createChatEventStream(
   }
   return {
     signal: controller.signal,
+    // 权限撤销只终止工作，保留传输以发送明确的最终错误。
+    abort(
+      reason:
+        | 'session-revoked'
+        | 'session-check-failed'
+        | 'knowledge-changed'
+        | 'knowledge-check-failed',
+    ) {
+      controller.abort(reason)
+    },
     response: new Response(transport.readable, {
       headers: {
         'Content-Type': 'text/event-stream',

@@ -125,7 +125,7 @@ export async function updateMemory(userId: string, action: MemoryAction) {
     }
     await client.query('commit')
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     if (
       error &&
       typeof error === 'object' &&

@@ -58,12 +58,23 @@ export async function listConversations(
   const result = await databasePool.query<
     ConversationRow & { sort_order: string }
   >(
-    `select id, title, model, created_at, updated_at, sort_order::text
-     from chat_conversation
-     where user_id = $1 and ($2::bigint is null or sort_order < $2)
-       and ($3::text is null or position(lower($3) in lower(title)) > 0)
-     order by chat_conversation.sort_order desc limit 101`,
-    [userId, request.before ?? null, request.search || null],
+    `select c.id, c.title, c.model, c.created_at, c.updated_at, c.sort_order::text
+     from chat_conversation c
+     where c.user_id = $1 and ($2::bigint is null or c.sort_order < $2)
+       and ($3::text is null or c.title ilike $3 or exists (
+         select 1 from chat_message m where m.user_id = $1
+         and m.conversation_id = c.id
+         and m.active and m.status <> 'streaming' and m.content ilike $3
+         and knowledge_message_visible(m.knowledge_revision,m.user_id)
+       ))
+     order by c.sort_order desc limit 101`,
+    [
+      userId,
+      request.before ?? null,
+      request.search
+        ? `%${request.search.replace(/[\\%_]/g, (character) => `\\${character}`)}%`
+        : null,
+    ],
   )
   const rows = result.rows.slice(0, 100)
   return {
@@ -117,8 +128,12 @@ export async function loadConversation(
       return null
     }
     const result = await client.query<MessageRow>(
-      `select id, sequence::text as sequence, role, content, reasoning,
-              status, created_at, context_metadata, model, reasoning_effort
+      `select id, sequence::text as sequence, role,
+              case when knowledge_message_visible(knowledge_revision,user_id) then content else '相关公司资料已更新或访问权限已变化，这条回复不再展示。请重新提问。' end as content,
+              case when knowledge_message_visible(knowledge_revision,user_id) then reasoning else '' end as reasoning,
+              status, created_at,
+              case when knowledge_message_visible(knowledge_revision,user_id) then context_metadata else null end as context_metadata,
+              model, reasoning_effort
        from chat_message
        where conversation_id = $1 and active and ($2::bigint is null or sequence < $2)
        order by chat_message.sequence desc limit $3`,
@@ -156,7 +171,7 @@ export async function loadConversation(
       nextBefore: hasMore && rows[0] ? rows[0].sequence : null,
     }
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()
@@ -181,7 +196,7 @@ export async function deleteConversation(
     await client.query('commit')
     return result.rowCount === 1
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()
@@ -229,7 +244,7 @@ export async function reorderConversations(
       (row) => row.id === request.targetId,
     )
     if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) {
-      await client.query('rollback')
+      await client.query('rollback').catch(() => {})
       return false
     }
 
@@ -251,7 +266,7 @@ export async function reorderConversations(
     await client.query('commit')
     return true
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()

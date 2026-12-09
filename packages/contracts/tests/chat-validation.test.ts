@@ -90,3 +90,31 @@ test('completion events may carry a generated title without changing identity', 
     }).success,
   )
 })
+
+test('late conversation title events carry no message identity', () => {
+  const identity = { requestId: randomUUID(), conversationId: randomUUID() }
+  assert.ok(
+    chatEventSchema.safeParse({
+      ...identity,
+      type: 'conversation-title',
+      title: '京都三日游规划',
+    }).success,
+  )
+  assert.equal(
+    chatEventSchema.safeParse({
+      ...identity,
+      type: 'conversation-title',
+      title: '',
+    }).success,
+    false,
+  )
+  assert.equal(
+    chatEventSchema.safeParse({
+      ...identity,
+      type: 'conversation-title',
+      title: '京都三日游规划',
+      messageId: randomUUID(),
+    }).success,
+    false,
+  )
+})

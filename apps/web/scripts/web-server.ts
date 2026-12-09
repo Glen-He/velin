@@ -1,9 +1,11 @@
 import { createServer } from 'node:http'
+import { attachmentLimits } from '@velin/contracts/attachments'
 import next from 'next'
 import { Pool } from 'pg'
 import { assertDatabaseSchema } from '../src/lib/database/schema'
 import { config } from '../src/lib/config'
 import { logger } from '../src/lib/logging'
+import { startAttachmentUploadCleanup } from '../src/lib/chat/attachment-upload-maintenance'
 import {
   clientAddressHeader,
   trustedClientAddress,
@@ -14,16 +16,19 @@ if (mode !== 'development' && mode !== 'production')
   throw new Error('Server mode must be development or production.')
 if (process.env.NODE_ENV !== mode)
   throw new Error('NODE_ENV must match the server mode.')
-const startupDatabase = new Pool({
+const lifecycleDatabase = new Pool({
   connectionString: config.databaseUrl,
   connectionTimeoutMillis: 5_000,
   statement_timeout: 10_000,
+  max: 1,
 })
 try {
-  await assertDatabaseSchema(startupDatabase)
-} finally {
-  await startupDatabase.end()
+  await assertDatabaseSchema(lifecycleDatabase)
+} catch (error) {
+  await lifecycleDatabase.end()
+  throw error
 }
+const stopUploadCleanup = startAttachmentUploadCleanup(lifecycleDatabase)
 const server = createServer((request, response) => {
   delete request.headers[clientAddressHeader]
   const address = trustedClientAddress(
@@ -40,6 +45,8 @@ const server = createServer((request, response) => {
     } else response.destroy()
   })
 })
+// Node 默认 5 分钟请求超时会中断大文件上传；上传上限已由业务按字节与流式写入约束。
+server.requestTimeout = attachmentLimits.uploadTimeoutMs
 const application = next({
   dev: mode === 'development',
   hostname: config.host,
@@ -47,7 +54,13 @@ const application = next({
   httpServer: server,
 })
 const handler = application.getRequestHandler()
-await application.prepare()
+try {
+  await application.prepare()
+} catch (error) {
+  await stopUploadCleanup()
+  await lifecycleDatabase.end()
+  throw error
+}
 server.listen(config.port, config.host, () =>
   logger.info('server.started', { origin: new URL(config.appUrl).origin }),
 )
@@ -61,7 +74,8 @@ async function shutDown(signal: string) {
   })
   const deadline = setTimeout(() => server.closeAllConnections(), 10_000)
   deadline.unref()
-  await Promise.all([closed, application.close()])
+  await Promise.all([closed, application.close(), stopUploadCleanup()])
+  await lifecycleDatabase.end()
   const pool = (globalThis as typeof globalThis & { velinDatabasePool?: Pool })
     .velinDatabasePool
   await pool?.end()

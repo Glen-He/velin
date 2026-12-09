@@ -31,7 +31,12 @@ function run(entry: string, args: string[]) {
   const result = spawnSync(process.execPath, [entry, ...args], {
     cwd: applicationDirectory,
     stdio: 'inherit',
-    env: { ...process.env, NODE_ENV: 'production' },
+    env: {
+      ...process.env,
+      NODE_ENV: 'production',
+      // 构建期只做基础配置校验；服务启动时仍执行完整生产校验。
+      ...(command === 'build' ? { VELIN_BUILD: '1' } : {}),
+    },
   })
   if (result.error) throw result.error
   if (result.status !== 0) process.exit(result.status ?? 1)

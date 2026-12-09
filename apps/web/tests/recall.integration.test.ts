@@ -316,6 +316,27 @@ test(
         },
       )
       await suite.test(
+        'recall indexing covers supplementary-plane Han characters',
+        async () => {
+          const id = await conversation()
+          const source = await message(id, '𠮷野家的合同条款')
+          const terms = await db.query<{ terms: string[] }>(
+            'select terms from chat_recall_chunk where message_id=$1',
+            [source.id],
+          )
+          assert.ok(terms.rows[0]?.terms.includes('𠮷野'))
+          assert.equal(
+            (
+              await db.query(
+                'select 1 from chat_recall_chunk where message_id=$1 and terms && $2::text[]',
+                [source.id, ['𠮷野']],
+              )
+            ).rowCount,
+            1,
+          )
+        },
+      )
+      await suite.test(
         'query expansion finds paraphrased cross-session facts without exposing another account',
         async () => {
           const past = await conversation()

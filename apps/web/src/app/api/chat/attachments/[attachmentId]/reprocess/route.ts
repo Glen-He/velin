@@ -42,6 +42,7 @@ const handler = withApiBoundary(
 
     const {
       ChatAttachmentAccessError,
+      ChatAttachmentQuotaError,
       ChatAttachmentValidationError,
       reprocessAttachment,
     } = await import('@/lib/chat/attachments')
@@ -56,6 +57,9 @@ const handler = withApiBoundary(
     } catch (error) {
       if (error instanceof ChatAttachmentValidationError) {
         return chatJson({ message: error.message }, 400)
+      }
+      if (error instanceof ChatAttachmentQuotaError) {
+        return chatJson({ message: error.message }, 429)
       }
       if (error instanceof ChatAttachmentAccessError) {
         return chatJson({ message: error.message }, 409)

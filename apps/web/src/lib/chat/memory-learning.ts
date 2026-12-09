@@ -97,7 +97,7 @@ export async function learnMemory(input: {
       ],
     )
     if (!current.rowCount) {
-      await client.query('rollback')
+      await client.query('rollback').catch(() => {})
       return { enabled: true, remembered: 0, forgotten: 0 }
     }
     for (const candidate of candidates) {
@@ -159,7 +159,7 @@ export async function learnMemory(input: {
     await client.query('commit')
     return { enabled: true, remembered, forgotten }
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()

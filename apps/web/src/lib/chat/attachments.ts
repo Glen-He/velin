@@ -9,8 +9,9 @@ import {
   type MessageAttachment,
   type MessageAttachmentKind,
   type MessageAttachmentStatus,
+  type DocumentExtractionStatus,
 } from '@velin/contracts/attachments'
-import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { isValidStorageText } from '@velin/contracts/policy'
 import type { PoolClient } from 'pg'
 import { databasePool } from '../database/connection'
@@ -19,13 +20,41 @@ import { DocumentProcessingError, processDocument } from '../documents/process'
 import { hasPdfHeader } from '../ocr/pdf'
 import { pruneUnreferencedPdfCache } from '../maintenance'
 import { consumeAttachmentBudget } from './attachment-budget'
+import {
+  AttachmentSourceUnavailableError,
+  hasAttachmentSource,
+  writeAttachmentSourceChunks,
+} from './attachment-source'
+import {
+  removeAttachmentTempFile,
+  createAttachmentUploadTempFile,
+} from './attachment-temp'
+import { logger } from '../logging'
 
-const pendingAttachmentLimit = attachmentLimits.maxFiles * 4
+import {
+  ChatAttachmentValidationError,
+  ChatAttachmentQuotaError,
+  ChatAttachmentAccessError,
+  AttachmentUploadUnavailableError,
+} from './attachment-errors'
+export {
+  ChatAttachmentValidationError,
+  ChatAttachmentQuotaError,
+  ChatAttachmentAccessError,
+} from './attachment-errors'
+import {
+  receiveAttachmentStream,
+  AttachmentUploadIncompleteError,
+} from './attachment-upload'
+import {
+  reserveAttachmentUpload,
+  keepAttachmentUpload,
+  claimAttachmentUpload,
+  releaseAttachmentUpload,
+} from './attachment-upload-lease'
+import type { AttachmentUploadLease } from './attachment-upload-lease'
+
 const pendingAttachmentHours = 24
-
-export class ChatAttachmentValidationError extends Error {}
-export class ChatAttachmentQuotaError extends Error {}
-export class ChatAttachmentAccessError extends Error {}
 
 type AttachmentRow = {
   id: string
@@ -36,10 +65,12 @@ type AttachmentRow = {
   size_bytes: number
   thumbnail: string | null
   status: MessageAttachmentStatus
+  extraction_status: DocumentExtractionStatus
   page_count: number | null
   ocr_page_range: string | null
   ocr_error: string | null
   ocr_completed_pages: number
+  ocr_failed_pages: number
   ocr_total_pages: number | null
 }
 
@@ -50,8 +81,8 @@ type AttachmentImageRow = {
 }
 
 const attachmentColumns = `id, message_id, kind, name, mime_type, size_bytes,
-  thumbnail, status, page_count, ocr_page_range, ocr_error,
-  ocr_completed_pages, ocr_total_pages`
+  thumbnail, status, extraction_status, page_count, ocr_page_range, ocr_error,
+  ocr_completed_pages, ocr_failed_pages, ocr_total_pages`
 
 function toAttachment(row: AttachmentRow): MessageAttachment {
   const showsProgress =
@@ -65,6 +96,7 @@ function toAttachment(row: AttachmentRow): MessageAttachment {
     mimeType: row.mime_type,
     sizeBytes: row.size_bytes,
     status: row.status,
+    ...(row.kind === 'file' ? { extractionStatus: row.extraction_status } : {}),
     ...(row.thumbnail ? { thumbnail: row.thumbnail } : {}),
     ...(row.page_count !== null ? { pageCount: row.page_count } : {}),
     ...(row.ocr_page_range ? { ocrPageRange: row.ocr_page_range } : {}),
@@ -74,6 +106,9 @@ function toAttachment(row: AttachmentRow): MessageAttachment {
           progress: {
             completed: row.ocr_completed_pages,
             total: row.ocr_total_pages ?? 0,
+            ...(row.ocr_failed_pages > 0
+              ? { failed: row.ocr_failed_pages }
+              : {}),
           },
         }
       : {}),
@@ -131,67 +166,145 @@ function parsePageRange(value: string | undefined) {
   }
 }
 
+type StoreAttachmentInput = {
+  name: string
+  sizeBytes: number
+  request: Request
+  pageRange?: string
+  conversationId?: string
+  purpose?: 'knowledge'
+}
+
 export async function storeAttachment(
   userId: string,
-  input: {
-    name: string
-    bytes: Uint8Array
-    pageRange?: string
-    conversationId?: string
-    signal?: AbortSignal
-  },
+  input: StoreAttachmentInput,
 ): Promise<MessageAttachment> {
   const name = sanitizeName(input.name)
   const mimeType = attachmentMimeType(name)
-
-  if (!name || !mimeType) {
-    throw new ChatAttachmentValidationError('不支持这种文件类型。')
+  if (!mimeType) throw new ChatAttachmentValidationError('不支持这种文件类型。')
+  if (
+    isImageMimeType(mimeType) &&
+    input.sizeBytes > attachmentLimits.imageBytes
+  )
+    throw new ChatAttachmentValidationError('图片过大，单张不能超过 5 MB。')
+  if (input.pageRange !== undefined && mimeType !== 'application/pdf')
+    throw new ChatAttachmentValidationError('OCR 页码仅适用于 PDF。')
+  const pageRange = parsePageRange(input.pageRange)
+  if (input.request.signal.aborted)
+    throw new AttachmentUploadIncompleteError(
+      'Attachment reception was interrupted.',
+      true,
+    )
+  const lease = await reserveAttachmentUpload(
+    userId,
+    input.sizeBytes,
+    input.conversationId,
+  )
+  const active = keepAttachmentUpload(lease, input.request.signal)
+  let temporary:
+    | Awaited<ReturnType<typeof createAttachmentUploadTempFile>>
+    | undefined
+  try {
+    active.signal.throwIfAborted()
+    temporary = await createAttachmentUploadTempFile(lease.id)
+    const received = await receiveAttachmentStream(
+      input.request,
+      temporary.handle,
+      input.sizeBytes,
+      active.signal,
+    )
+    // 写完临时文件即关闭写句柄，避免在后续数分钟文档解析期间长期占用文件描述符。
+    await temporary.handle.close().catch(() => {})
+    return await storeReceivedAttachment(
+      userId,
+      {
+        name,
+        mimeType,
+        pageRange,
+        conversationId: input.conversationId,
+        ...received,
+        filePath: temporary.path,
+        signal: active.signal,
+        purpose: input.purpose ?? 'chat',
+      },
+      lease,
+    )
+  } catch (error) {
+    if (active.signal.reason === 'upload-lease-unavailable')
+      throw new AttachmentUploadUnavailableError(
+        '暂时无法维持上传预留，请稍后重新添加。',
+      )
+    if (active.signal.aborted)
+      throw new AttachmentUploadIncompleteError(
+        'Attachment upload was interrupted.',
+        true,
+      )
+    throw error
+  } finally {
+    await active.stop()
+    let removed = true
+    if (temporary) {
+      await temporary.handle.close().catch(() => {})
+      await removeAttachmentTempFile(temporary.path).catch((error: unknown) => {
+        removed = false
+        logger.error('attachment.temp_cleanup_failed', { error })
+      })
+    }
+    // 删除失败时保留租约占用，等待维护任务处理，避免立即复用仍占用磁盘的预算。
+    if (removed)
+      await releaseAttachmentUpload(lease).catch((error: unknown) =>
+        logger.error('attachment.upload_lease_failed', { error }),
+      )
   }
-  if (input.bytes.byteLength === 0) {
-    throw new ChatAttachmentValidationError('文件为空，无法添加。')
-  }
+}
 
+async function storeReceivedAttachment(
+  userId: string,
+  input: {
+    name: string
+    mimeType: string
+    pageRange: ReturnType<typeof parsePageRange>
+    conversationId?: string
+    signal: AbortSignal
+    filePath: string
+    sizeBytes: number
+    sha256: string
+    headerBytes: Uint8Array
+    purpose: 'chat' | 'knowledge'
+  },
+  uploadLease: AttachmentUploadLease,
+): Promise<MessageAttachment> {
+  const { name, mimeType, sizeBytes, pageRange } = input
   const kind: MessageAttachmentKind = isImageMimeType(mimeType)
     ? 'image'
     : 'file'
-  const isPdf = kind === 'file' && mimeType === 'application/pdf'
-  if (input.pageRange !== undefined && !isPdf) {
-    throw new ChatAttachmentValidationError('OCR 页码仅适用于 PDF。')
-  }
-  const pageRange = parsePageRange(input.pageRange)
+  const isPdf = mimeType === 'application/pdf'
 
   let textContent = ''
   let thumbnail: string | null = null
   let imageData: Buffer | null = null
   let status: MessageAttachmentStatus = 'ready'
   let sha256: string | null = null
-  let enqueue: typeof import('../ocr/queue').enqueuePdfOcr | undefined
+  const generation = crypto.randomUUID()
 
   if (kind === 'image') {
-    if (input.bytes.byteLength > attachmentLimits.imageBytes) {
-      throw new ChatAttachmentValidationError('图片过大，单张不能超过 5 MB。')
-    }
-    if (!imageSignatureValid(mimeType, input.bytes)) {
+    const bytes = await readFile(input.filePath)
+    if (!imageSignatureValid(mimeType, bytes)) {
       throw new ChatAttachmentValidationError('图片文件格式无效。')
     }
-    imageData = Buffer.from(input.bytes)
-  } else {
-    if (input.bytes.byteLength > attachmentLimits.fileBytes) {
-      throw new ChatAttachmentValidationError(
-        '文件过大，单个文件不能超过 20 MB。',
-      )
+    imageData = Buffer.from(bytes)
+  } else if (isPdf) {
+    const header = input.headerBytes
+    if (!hasPdfHeader(header)) {
+      throw new ChatAttachmentValidationError('PDF 文件格式无效。')
     }
-    if (isPdf) {
-      if (!hasPdfHeader(input.bytes)) {
-        throw new ChatAttachmentValidationError('PDF 文件格式无效。')
-      }
-      status = 'processing'
-      sha256 = createHash('sha256').update(input.bytes).digest('hex')
-      const queue = await import('../ocr/queue')
-      await queue.getOcrQueue()
-      enqueue = queue.enqueuePdfOcr
-    }
+    sha256 = input.sha256
   }
+  if (isPdf) status = 'processing'
+  const retainSource = isPdf || input.purpose === 'knowledge'
+  if (retainSource) sha256 = input.sha256
+
+  const sourcePath = input.filePath
 
   const client = await databasePool.connect()
   const leaseId = crypto.randomUUID()
@@ -200,9 +313,13 @@ export async function storeAttachment(
 
   try {
     await client.query('begin')
-    await client.query('select id from "user" where id = $1 for update', [
-      userId,
-    ])
+    const owner = await client.query(
+      'select id from "user" where id = $1 and disabled_at is null for update',
+      [userId],
+    )
+    if (!owner.rowCount)
+      throw new ChatAttachmentAccessError('账号不可用，请重新登录。')
+    input.signal.throwIfAborted()
     if (input.conversationId) {
       const conversation = await client.query(
         `select 1 from chat_conversation where id = $1 and user_id = $2`,
@@ -214,23 +331,10 @@ export async function storeAttachment(
     }
     await client.query(
       `delete from chat_attachment
-       where user_id = $1 and message_id is null
-         and created_at < now() - ($2 || ' hours')::interval`,
+         where user_id = $1 and message_id is null
+           and created_at < now() - ($2 || ' hours')::interval`,
       [userId, pendingAttachmentHours],
     )
-    const pending = await client.query<{ count: number }>(
-      `select count(*)::int as count
-       from chat_attachment
-       where user_id = $1 and message_id is null`,
-      [userId],
-    )
-    if (pending.rows[0]?.count >= pendingAttachmentLimit) {
-      throw new ChatAttachmentQuotaError('待发送附件过多，请先发送或移除。')
-    }
-    if (!(await consumeAttachmentBudget(client, userId))) {
-      throw new ChatAttachmentQuotaError('文件处理次数过多，请一小时后重试。')
-    }
-
     if (!isPdf) {
       // 短事务只预留容量；解析在提交后进入受限子进程，不能占住用户行锁。
       await client.query('select pg_advisory_xact_lock(20261022, 2)')
@@ -249,28 +353,31 @@ export async function storeAttachment(
       }
       await client.query(
         `insert into document_processing_lease (user_id, lease_id, expires_at)
-         values ($1, $2, now() + interval '90 seconds')`,
-        [userId, leaseId],
+           values ($1, $2, now() + make_interval(secs => $3))`,
+        [
+          userId,
+          leaseId,
+          Math.ceil(attachmentLimits.documentProcessingTimeoutMs / 1000) + 60,
+        ],
       )
       status = 'processing'
     }
 
     const id = crypto.randomUUID()
-    const generation = crypto.randomUUID()
     const inserted = await client.query<AttachmentRow>(
       `insert into chat_attachment
-         (id, user_id, kind, name, mime_type, size_bytes, text_content,
-          data, thumbnail, status, ocr_page_range, ocr_generation,
-          draft_conversation_id, source_sha256)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-       returning ${attachmentColumns}`,
+           (id, user_id, kind, name, mime_type, size_bytes, text_content,
+            data, thumbnail, status, ocr_page_range, ocr_generation,
+            draft_conversation_id, source_sha256, purpose)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         returning ${attachmentColumns}`,
       [
         id,
         userId,
         kind,
         name,
         mimeType,
-        input.bytes.byteLength,
+        sizeBytes,
         textContent,
         imageData,
         thumbnail,
@@ -279,57 +386,127 @@ export async function storeAttachment(
         generation,
         input.conversationId ?? null,
         sha256,
+        input.purpose,
       ],
     )
     row = inserted.rows[0]
     if (!row) throw new Error('Attachment insert did not return a row.')
     attachmentId = id
+    await claimAttachmentUpload(client, uploadLease, id)
 
-    if (isPdf && sha256 && enqueue) {
+    if (retainSource && sha256) {
       await client.query(
         `insert into chat_attachment_source
-           (attachment_id, user_id, sha256, data)
-         values ($1, $2, $3, $4)`,
-        [id, userId, sha256, Buffer.from(input.bytes)],
+             (attachment_id, user_id, sha256, size_bytes, chunk_count)
+           values ($1, $2, $3, $4, 0)`,
+        [id, userId, sha256, sizeBytes],
       )
-      await enqueue(id, generation, client)
     }
 
     await client.query('commit')
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()
   }
 
-  if (isPdf) return toAttachment(row!)
+  if (isPdf) {
+    try {
+      await writeAttachmentSourceChunks({
+        attachmentId: attachmentId!,
+        userId,
+        filePath: sourcePath,
+        sizeBytes,
+        signal: input.signal,
+      })
+      input.signal.throwIfAborted()
+    } catch (error) {
+      await databasePool
+        .query(
+          'delete from chat_attachment where id = $1 and user_id = $2 and message_id is null',
+          [attachmentId, userId],
+        )
+        .catch((cause: unknown) =>
+          logger.error('attachment.cleanup_failed', { error: cause }),
+        )
+      if (error instanceof AttachmentSourceUnavailableError)
+        throw new ChatAttachmentAccessError(
+          '附件上传已中断或已移除，请重新添加。',
+        )
+      throw error
+    }
+    // 分块已完整提交；投递失败不影响上传结果，worker 的兜底扫描会重新投递。
+    try {
+      const { enqueuePdfOcr } = await import('../ocr/queue')
+      await enqueuePdfOcr(attachmentId!, generation)
+    } catch (error) {
+      logger.error('ocr.enqueue_failed', {
+        error,
+        attachmentId: attachmentId!,
+      })
+    }
+    return toAttachment(row!)
+  }
+
   try {
-    const parsed = await processDocument(mimeType, input.bytes, input.signal)
+    if (retainSource)
+      await writeAttachmentSourceChunks({
+        attachmentId: attachmentId!,
+        userId,
+        filePath: sourcePath,
+        sizeBytes,
+        signal: input.signal,
+      })
+    const parsed = await processDocument(
+      mimeType,
+      sourcePath,
+      sizeBytes,
+      input.signal,
+    )
+    input.signal.throwIfAborted()
     textContent = parsed.text
     thumbnail = parsed.thumbnail ?? null
     const updated = await databasePool.query<AttachmentRow>(
-      `update chat_attachment set text_content = $3, thumbnail = $4, status = 'ready'
-       where id = $1 and user_id = $2 and status = 'processing' and message_id is null
-       returning ${attachmentColumns}`,
-      [attachmentId, userId, textContent, thumbnail],
+      `update chat_attachment set text_content = $3, thumbnail = $4, status = 'ready', extraction_status = $5
+         where id = $1 and user_id = $2 and status = 'processing' and message_id is null
+           and exists (select 1 from attachment_upload_lease l join "user" u on u.id = l.user_id
+             where l.id = $6 and l.user_id = $2 and l.expires_at > now() and u.disabled_at is null)
+         returning ${attachmentColumns}`,
+      [
+        attachmentId,
+        userId,
+        textContent,
+        thumbnail,
+        parsed.extractionStatus,
+        uploadLease.id,
+      ],
     )
     if (!updated.rows[0])
       throw new ChatAttachmentAccessError('附件已移除或处理已取消。')
     return toAttachment(updated.rows[0])
   } catch (error) {
-    await databasePool.query(
-      "delete from chat_attachment where id = $1 and user_id = $2 and message_id is null and status = 'processing'",
-      [attachmentId, userId],
-    )
+    // 清理失败属于次要问题，不能覆盖文件处理自身的原因。
+    await databasePool
+      .query(
+        "delete from chat_attachment where id = $1 and user_id = $2 and message_id is null and status = 'processing'",
+        [attachmentId, userId],
+      )
+      .catch((cause: unknown) =>
+        logger.error('attachment.cleanup_failed', { error: cause }),
+      )
     if (error instanceof DocumentProcessingError)
       throw new ChatAttachmentValidationError(error.message)
     throw error
   } finally {
-    await databasePool.query(
-      'delete from document_processing_lease where user_id = $1 and lease_id = $2',
-      [userId, leaseId],
-    )
+    await databasePool
+      .query(
+        'delete from document_processing_lease where user_id = $1 and lease_id = $2',
+        [userId, leaseId],
+      )
+      .catch((cause: unknown) =>
+        logger.error('attachment.lease_release_failed', { error: cause }),
+      )
   }
 }
 
@@ -339,8 +516,8 @@ export async function reprocessAttachment(
   pageRangeValue: string,
 ) {
   const pageRange = parsePageRange(pageRangeValue)
-  const queue = await import('../ocr/queue')
-  await queue.getOcrQueue()
+  const generation = crypto.randomUUID()
+  let row: AttachmentRow | undefined
 
   const client = await databasePool.connect()
   try {
@@ -382,51 +559,54 @@ export async function reprocessAttachment(
         `OCR 页码超出 PDF 范围（共 ${current.page_count} 页）。`,
       )
     }
-    const source = await client.query(
-      `select 1 from chat_attachment_source where attachment_id = $1`,
-      [attachmentId],
-    )
-    if (source.rowCount !== 1) {
+    if (!(await hasAttachmentSource(client, attachmentId))) {
       throw new ChatAttachmentAccessError(
         'PDF 源文件不可用，请移除后重新添加。',
       )
     }
 
-    const generation = crypto.randomUUID()
     const updated = await client.query<AttachmentRow>(
       `update chat_attachment
-       set status = 'processing', text_content = '', ocr_page_range = $3,
-           ocr_completed_pages = 0, ocr_total_pages = null,
+       set status = 'processing', text_content = '', extraction_status = 'unknown', ocr_page_range = $3,
+           ocr_completed_pages = 0, ocr_failed_pages = 0, ocr_total_pages = null,
            ocr_error = null, ocr_generation = $4, ocr_attempt_id = null
        where id = $1 and user_id = $2
        returning ${attachmentColumns}`,
       [attachmentId, userId, pageRange.normalized, generation],
     )
-    const row = updated.rows[0]
+    row = updated.rows[0]
     if (!row) throw new Error('Attachment update did not return a row.')
-    await queue.enqueuePdfOcr(attachmentId, generation, client)
     await client.query('commit')
-    return toAttachment(row)
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()
   }
+
+  // 重新识别已经提交；队列不可用时由 worker 兜底扫描。
+  try {
+    const { enqueuePdfOcr } = await import('../ocr/queue')
+    await enqueuePdfOcr(attachmentId, generation)
+  } catch (error) {
+    logger.error('ocr.enqueue_failed', { error, attachmentId })
+  }
+  return toAttachment(row!)
 }
 
 export async function listPendingAttachments(
   userId: string,
   conversationId?: string,
+  purpose: 'chat' | 'knowledge' = 'chat',
 ) {
   const result = await databasePool.query<AttachmentRow>(
     `select ${attachmentColumns}
      from chat_attachment
-     where user_id = $1 and message_id is null
+     where user_id = $1 and message_id is null and purpose = $3
        and draft_conversation_id is not distinct from $2::uuid
      order by created_at asc, id asc
      limit 100`,
-    [userId, conversationId ?? null],
+    [userId, conversationId ?? null, purpose],
   )
   return result.rows.map(toAttachment)
 }
@@ -478,7 +658,7 @@ export async function deletePendingAttachment(
     await client.query('commit')
     return result.rowCount === 1
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()
@@ -503,7 +683,7 @@ export async function bindAttachments(
     message_id: string | null
   }>(
     `select id, kind, status, draft_conversation_id, message_id from chat_attachment
-     where id = any($1::uuid[]) and user_id = $2 and (message_id is null or message_id = $3)
+     where id = any($1::uuid[]) and user_id = $2 and purpose = 'chat' and (message_id is null or message_id = $3)
      for update`,
     [attachmentIds, userId, messageId],
   )

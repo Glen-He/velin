@@ -4,7 +4,7 @@ import type { ConversationVersion } from '@velin/contracts/memory'
 import { UserFacingError } from '@velin/contracts/error-copy'
 import { databasePool } from '../database/connection'
 
-export async function invalidateConversationContext(
+async function invalidateConversationContext(
   client: PoolClient,
   conversationId: string,
   sequence: string,
@@ -38,8 +38,8 @@ export async function archiveConversationTail(
   )
   // 保存完整路径的不可变快照，反复编辑和跨分支恢复不会改写旧版本。
   await client.query(
-    `insert into chat_branch_message(branch_id,message_id,content,reasoning,status,context_metadata,model,reasoning_effort,recall_dependencies,message_updated_at)
-    select $2,id,content,reasoning,status,context_metadata,model,reasoning_effort,recall_dependencies,updated_at from chat_message where conversation_id = $1 and active`,
+    `insert into chat_branch_message(branch_id,message_id,content,reasoning,status,context_metadata,model,reasoning_effort,recall_dependencies,message_updated_at,knowledge_revision)
+    select $2,id,content,reasoning,status,context_metadata,model,reasoning_effort,recall_dependencies,updated_at,knowledge_revision from chat_message where conversation_id = $1 and active`,
     [conversationId, branchId],
   )
   await invalidateConversationContext(client, conversationId, sequence)
@@ -121,7 +121,7 @@ export async function restoreConversationVersion(
     )
     await client.query(
       `update chat_message m set content = s.content, reasoning = s.reasoning, status = s.status,
-      context_metadata = s.context_metadata, model = s.model, reasoning_effort = s.reasoning_effort, recall_dependencies = s.recall_dependencies, active = true, updated_at = s.message_updated_at
+      context_metadata = s.context_metadata, model = s.model, reasoning_effort = s.reasoning_effort, recall_dependencies = s.recall_dependencies, knowledge_revision=s.knowledge_revision, active = true, updated_at = s.message_updated_at
       from chat_branch_message s where s.branch_id = $1 and s.message_id = m.id and m.conversation_id = $2`,
       [versionId, conversationId],
     )
@@ -129,13 +129,15 @@ export async function restoreConversationVersion(
       'delete from chat_memory where source_conversation_id = $1',
       [conversationId],
     )
+    // chat_conversation.model 只代表下一次发送的选择；旧分支可能使用已下线的模型，
+    // 恢复历史不改变它，避免下一次发送因模型不可用而失败。
     await client.query(
       `update chat_conversation set title = case when title_source = 'manual' then title else $2 end, updated_at = now() where id = $1`,
       [conversationId, branch.title],
     )
     await client.query('commit')
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()

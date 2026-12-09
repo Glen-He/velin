@@ -5,24 +5,32 @@ import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { databasePool } from '../database/connection'
 import { logger } from '../logging'
+import { attachmentLimits } from '@velin/contracts/attachments'
+import {
+  AttachmentSourceUnavailableError,
+  materializeAttachmentSource,
+} from '../chat/attachment-source'
+import {
+  createAttachmentTempPath,
+  removeAttachmentTempFile,
+} from '../chat/attachment-temp'
 import {
   assemblePdfText,
   capPdfText,
   PdfOcrInputError,
-  PdfOcrSession,
-  PdfOcrTimeoutError,
   pdfOcrBudgetMs,
   pdfOcrEngineVersion,
   stripRepeatedOcrMargins,
   type PdfOcrPageResult,
+  type PdfPagePlan,
 } from './pdf'
 import {
-  analyzePdfIsolated,
-  extractPdfPageImagesIsolated,
-} from './pdf-isolation'
+  OcrPageRejectedError,
+  OcrServiceUnavailableError,
+  recognizePdfPageImage,
+} from './deepseek'
+import { analyzePdfIsolated, renderPdfPagesIsolated } from './pdf-isolation'
 import { prunePdfPageCache } from './cache'
-
-const ocrBatchSize = 10
 
 class OcrAttemptStopped extends Error {}
 
@@ -36,7 +44,6 @@ type OcrAttempt = {
 type ProcessingAttachment = {
   userId: string
   sha256: string
-  data: Buffer
   requestedPages: number[] | undefined
 }
 
@@ -44,7 +51,6 @@ type PageRow = {
   page_number: number
   source: 'text' | 'ocr' | 'empty'
   text_content: string
-  confidence: number | null
 }
 
 function checkSignal(attempt: OcrAttempt) {
@@ -58,34 +64,34 @@ async function claimProcessingAttachment(
   const result = await databasePool.query<{
     user_id: string
     ocr_page_range: string | null
-    sha256: string | null
-    data: Buffer | null
+    sha256: string
   }>(
     `with claimed as (
-       update chat_attachment
+       update chat_attachment a
        set ocr_attempt_id = $3
-       where id = $1 and ocr_generation = $2
-         and message_id is null and status = 'processing'
-       returning id, user_id, ocr_page_range
+       where a.id = $1 and a.ocr_generation = $2
+         and a.message_id is null and a.status = 'processing'
+         and a.mime_type = 'application/pdf'
+         and exists (
+           select 1 from chat_attachment_source s
+           where s.attachment_id = a.id and s.chunk_count > 0
+         )
+       returning a.id, a.user_id, a.ocr_page_range
      )
-     select a.user_id, a.ocr_page_range, s.sha256, s.data
+     select a.user_id, a.ocr_page_range, s.sha256
      from claimed a
-     left join chat_attachment_source s on s.attachment_id = a.id`,
+     join chat_attachment_source s on s.attachment_id = a.id`,
     [attempt.attachmentId, attempt.generation, attempt.attemptId],
   )
   checkSignal(attempt)
   const row = result.rows[0]
   if (!row) return null
-  if (row.sha256 === null || row.data === null) {
-    throw new Error('OCR attachment source is unavailable.')
-  }
   const range = row.ocr_page_range
     ? parseOcrPageRange(row.ocr_page_range)
     : null
   return {
     userId: row.user_id,
     sha256: row.sha256,
-    data: row.data,
     requestedPages: range?.ok ? range.pages : undefined,
   }
 }
@@ -132,7 +138,7 @@ async function checkAttempt(attempt: OcrAttempt) {
 async function loadPageRows(attempt: OcrAttempt) {
   return withAttempt(attempt, async (client) => {
     const rows = await client.query<PageRow>(
-      `select page_number, source, text_content, confidence
+      `select page_number, source, text_content
        from chat_attachment_page
        where attachment_id = $1 and engine_version = $2`,
       [attempt.attachmentId, pdfOcrEngineVersion],
@@ -150,7 +156,7 @@ async function loadPageCache(
   return withAttempt(attempt, async (client) => {
     if (pageNumbers.length === 0) return new Map<number, PageRow>()
     const rows = await client.query<PageRow>(
-      `select page_number, source, text_content, confidence
+      `select page_number, source, text_content
        from chat_pdf_page_cache
        where user_id = $1 and sha256 = $2 and engine_version = $3
          and page_number = any($4::int[])
@@ -167,20 +173,18 @@ async function writePageRow(
   pageNumber: number,
   source: PageRow['source'],
   text: string,
-  confidence: number | null,
 ) {
   await client.query(
     `insert into chat_attachment_page
-       (attachment_id, page_number, source, text_content, confidence,
-        engine_version)
-     values ($1, $2, $3, $4, $5, $6)
+       (attachment_id, page_number, source, text_content, engine_version)
+     values ($1, $2, $3, $4, $5)
      on conflict (attachment_id, page_number) do update set
        source = excluded.source,
        text_content = excluded.text_content,
-       confidence = excluded.confidence,
        engine_version = excluded.engine_version,
+       retrieval_text = null,
        updated_at = now()`,
-    [attachmentId, pageNumber, source, text, confidence, pdfOcrEngineVersion],
+    [attachmentId, pageNumber, source, text, pdfOcrEngineVersion],
   )
 }
 
@@ -193,35 +197,29 @@ async function writePageCache(
 ) {
   await client.query(
     `insert into chat_pdf_page_cache
-       (user_id, sha256, engine_version, page_number, source, text_content, confidence)
-     values ($1, $2, $3, $4, 'ocr', $5, $6)
+       (user_id, sha256, engine_version, page_number, source, text_content)
+     values ($1, $2, $3, $4, 'ocr', $5)
      on conflict (user_id, sha256, engine_version, page_number) do update set
        source = excluded.source,
        text_content = excluded.text_content,
-       confidence = excluded.confidence,
        updated_at = now()`,
-    [
-      userId,
-      sha256,
-      pdfOcrEngineVersion,
-      pageNumber,
-      result.text,
-      result.confidence ?? null,
-    ],
+    [userId, sha256, pdfOcrEngineVersion, pageNumber, result.text],
   )
 }
 
 async function updateProgress(
   attempt: OcrAttempt,
   completedPages: number,
+  failedPages: number,
   totalPages: number,
 ) {
   await withAttempt(attempt, async (client) => {
     await client.query(
       `update chat_attachment
-       set ocr_completed_pages = $2, ocr_total_pages = $3
+       set ocr_completed_pages = $2, ocr_failed_pages = $3,
+           ocr_total_pages = $4
        where id = $1`,
-      [attempt.attachmentId, completedPages, totalPages],
+      [attempt.attachmentId, completedPages, failedPages, totalPages],
     )
   })
 }
@@ -230,13 +228,16 @@ async function setPageCount(
   attempt: OcrAttempt,
   pageCount: number,
   totalPages: number,
+  thumbnail?: string,
 ) {
   await withAttempt(attempt, async (client) => {
     await client.query(
       `update chat_attachment
-       set page_count = $2, ocr_total_pages = $3, ocr_completed_pages = 0
+       set page_count = $2, ocr_total_pages = $3,
+           thumbnail = coalesce($4, thumbnail),
+           ocr_completed_pages = 0, ocr_failed_pages = 0
        where id = $1`,
-      [attempt.attachmentId, pageCount, totalPages],
+      [attempt.attachmentId, pageCount, totalPages, thumbnail ?? null],
     )
   })
 }
@@ -247,14 +248,38 @@ async function markReady(
   pageCount: number,
   totalPages: number,
   completedPages: number,
+  failedPages: number,
   warning: string | null,
+  cleanedPages: Map<number, PdfOcrPageResult>,
+  includedPages: number[],
+  truncated: boolean,
 ) {
   await withAttempt(attempt, async (client) => {
+    await client.query(
+      'update chat_attachment_page set retrieval_included = (page_number = any($2::int[])) where attachment_id = $1',
+      [attempt.attachmentId, includedPages],
+    )
+    const pages = [...cleanedPages].map(([page, result]) => ({
+      page,
+      text: result.text,
+    }))
+    for (let start = 0; start < pages.length; start += 100) {
+      await client.query(
+        `update chat_attachment_page p set retrieval_text = x.text
+         from jsonb_to_recordset($2::jsonb) as x(page int, text text)
+         where p.attachment_id = $1 and p.page_number = x.page`,
+        [attempt.attachmentId, JSON.stringify(pages.slice(start, start + 100))],
+      )
+    }
     await client.query(
       `update chat_attachment
        set text_content = $2, status = 'ready', page_count = $3,
            ocr_total_pages = $4, ocr_completed_pages = $5,
-           ocr_error = $6, ocr_attempt_id = null
+           ocr_failed_pages = $6, ocr_error = $7, ocr_attempt_id = null,
+           extraction_status = case when not $8::boolean and (
+             select count(*) from chat_attachment_page p
+             where p.attachment_id = $1 and p.page_number <= $3 and p.retrieval_included
+           ) = $3 then 'complete' else 'partial' end
        where id = $1`,
       [
         attempt.attachmentId,
@@ -262,7 +287,9 @@ async function markReady(
         pageCount,
         totalPages,
         completedPages,
+        failedPages,
         warning,
+        truncated,
       ],
     )
   })
@@ -272,17 +299,20 @@ async function markCanceled(
   attempt: OcrAttempt,
   totalPages: number,
   completedPages: number,
+  failedPages: number,
 ) {
   await withAttempt(attempt, async (client) => {
     await client.query(
       `update chat_attachment
        set text_content = '', status = 'canceled', ocr_total_pages = $2,
-           ocr_completed_pages = $3, ocr_error = $4, ocr_attempt_id = null
+           ocr_completed_pages = $3, ocr_failed_pages = $4, ocr_error = $5,
+           ocr_attempt_id = null
        where id = $1`,
       [
         attempt.attachmentId,
         totalPages,
         completedPages,
+        failedPages,
         '识别时间过长，已暂停；可继续识别。',
       ],
     )
@@ -302,10 +332,7 @@ async function markFailed(attempt: OcrAttempt, message: string) {
 }
 
 function pageResultFromRow(row: PageRow): PdfOcrPageResult {
-  return {
-    text: row.text_content,
-    ...(row.confidence !== null ? { confidence: row.confidence } : {}),
-  }
+  return { text: row.text_content }
 }
 
 export async function processPdfAttachment(
@@ -328,8 +355,21 @@ export async function processPdfAttachment(
     try {
       await processPdfAttachmentInternal(attempt, attachment)
     } catch (error) {
-      if (!(error instanceof PdfOcrInputError)) throw error
-      await markFailed(attempt, error.message)
+      if (error instanceof PdfOcrInputError) {
+        await markFailed(attempt, error.message)
+        return
+      }
+      // 识别服务整体不可用时继续重试只会重复计费与占用并发，直接给出明确终态。
+      if (error instanceof OcrServiceUnavailableError) {
+        await markFailed(
+          attempt,
+          error.permanent
+            ? 'OCR 服务未配置或额度不足，请联系管理员。'
+            : 'OCR 服务暂时不可用，请稍后重试。',
+        )
+        return
+      }
+      throw error
     }
   } catch (error) {
     if (error instanceof OcrAttemptStopped) return
@@ -360,13 +400,52 @@ async function processPdfAttachmentInternal(
   attempt: OcrAttempt,
   attachment: ProcessingAttachment,
 ) {
+  const temporaryPath = await createAttachmentTempPath()
+  try {
+    const source = await materializeAttachmentSource(
+      attempt.attachmentId,
+      attachment.userId,
+      temporaryPath,
+    )
+    if (!source) {
+      throw new PdfOcrInputError('PDF 源文件不可用，请移除后重新添加。')
+    }
+    await processMaterializedPdf(
+      attempt,
+      attachment,
+      temporaryPath,
+      source.sizeBytes,
+    )
+  } catch (error) {
+    if (error instanceof AttachmentSourceUnavailableError)
+      throw new PdfOcrInputError('PDF 源文件不可用，请移除后重新添加。')
+    throw error
+  } finally {
+    await removeAttachmentTempFile(temporaryPath).catch((error: unknown) =>
+      logger.error('ocr.temp_cleanup_failed', { error }),
+    )
+  }
+}
+
+async function processMaterializedPdf(
+  attempt: OcrAttempt,
+  attachment: ProcessingAttachment,
+  filePath: string,
+  sizeBytes: number,
+) {
   await checkAttempt(attempt)
   const plan = await analyzePdfIsolated(
-    attachment.data,
+    filePath,
+    sizeBytes,
     attachment.requestedPages,
     attempt.signal,
   )
-  await setPageCount(attempt, plan.pageCount, plan.processablePageCount)
+  await setPageCount(
+    attempt,
+    plan.pageCount,
+    plan.processablePageCount,
+    plan.thumbnail,
+  )
 
   const existingPages = await loadPageRows(attempt)
   const existingOcrPages = new Map(
@@ -399,7 +478,6 @@ async function processPdfAttachmentInternal(
           page.pageNumber,
           page.type,
           page.type === 'text' ? page.text : '',
-          null,
         )
       }
       completedPages += 1
@@ -416,7 +494,6 @@ async function processPdfAttachmentInternal(
           page.pageNumber,
           'ocr',
           row.text_content,
-          row.confidence,
         )
       }
       results.set(page.pageNumber, pageResultFromRow(row))
@@ -424,7 +501,12 @@ async function processPdfAttachmentInternal(
     }
   })
 
-  await updateProgress(attempt, completedPages, plan.processablePageCount)
+  await updateProgress(
+    attempt,
+    completedPages,
+    failures.size,
+    plan.processablePageCount,
+  )
   const pendingOcrPages = ocrPages.filter(
     (page) =>
       !existingOcrPages.has(page.pageNumber) &&
@@ -433,158 +515,190 @@ async function processPdfAttachmentInternal(
 
   let timedOut = false
   const deadline = Date.now() + pdfOcrBudgetMs
-  let session: PdfOcrSession | null = null
-  let abortTermination: Promise<void> | undefined
-  const onAbort = () => {
-    abortTermination = session?.terminate()
-  }
 
-  try {
-    if (pendingOcrPages.length > 0) {
-      await checkAttempt(attempt)
-      session = await PdfOcrSession.create()
-      attempt.signal?.addEventListener('abort', onAbort, { once: true })
-      if (attempt.signal?.aborted) onAbort()
-      await checkAttempt(attempt)
+  for (
+    let batchStart = 0;
+    batchStart < pendingOcrPages.length;
+    batchStart += attachmentLimits.pdfOcrRenderPages
+  ) {
+    await checkAttempt(attempt)
+    if (Date.now() >= deadline) {
+      timedOut = true
+      break
     }
 
-    for (
-      let batchStart = 0;
-      batchStart < pendingOcrPages.length;
-      batchStart += ocrBatchSize
-    ) {
+    const batch = pendingOcrPages.slice(
+      batchStart,
+      batchStart + attachmentLimits.pdfOcrRenderPages,
+    )
+    const batchNumbers = batch.map((page) => page.pageNumber)
+    let pageImages: Map<number, Buffer>
+    try {
+      pageImages = await renderPdfPagesIsolated(
+        filePath,
+        sizeBytes,
+        batchNumbers,
+        attempt.signal,
+      )
+    } catch (error) {
+      if (!(error instanceof PdfOcrInputError)) throw error
+      for (const page of batch) {
+        failures.add(page.pageNumber)
+        completedPages += 1
+      }
+      await updateProgress(
+        attempt,
+        completedPages,
+        failures.size,
+        plan.processablePageCount,
+      )
+      continue
+    }
+
+    // 单批内按有界并发提交识别请求；每页完成即落库，进度更新串行化防止乱序回退。
+    let nextIndex = 0
+    let stopped = false
+    let progressChain: Promise<void> = Promise.resolve()
+    const syncProgress = () => {
+      const completed = completedPages
+      const failed = failures.size
+      progressChain = progressChain.then(() =>
+        updateProgress(attempt, completed, failed, plan.processablePageCount),
+      )
+      return progressChain
+    }
+    const recognizePage = async (page: PdfPagePlan) => {
       await checkAttempt(attempt)
       if (Date.now() >= deadline) {
         timedOut = true
-        break
+        return
       }
 
-      const batch = pendingOcrPages.slice(batchStart, batchStart + ocrBatchSize)
-      const batchNumbers = batch.map((page) => page.pageNumber)
-      let pageImages: Map<number, Buffer[]>
-      try {
-        pageImages = await extractPdfPageImagesIsolated(
-          attachment.data,
-          batchNumbers,
-          attempt.signal,
-        )
-      } catch (error) {
-        if (!(error instanceof PdfOcrInputError)) throw error
-        for (const page of batch) {
-          failures.add(page.pageNumber)
-          completedPages += 1
-        }
-        await updateProgress(attempt, completedPages, plan.processablePageCount)
-        continue
-      }
-
-      for (const page of batch) {
-        await checkAttempt(attempt)
-        if (Date.now() >= deadline) {
-          timedOut = true
-          break
-        }
-
-        const images = pageImages.get(page.pageNumber) ?? []
-        if (images.length === 0) {
-          // OCR 候选页没有图像是本次失败，不写 empty，下一次仍可重试。
-          failures.add(page.pageNumber)
-          completedPages += 1
-          await updateProgress(
-            attempt,
-            completedPages,
-            plan.processablePageCount,
-          )
-          continue
-        }
-
-        if (!session) throw new Error('OCR session is not ready.')
-        let result: PdfOcrPageResult | undefined
-        let pageTimedOut = false
-        try {
-          result = await session.recognize(images)
-        } catch (error) {
-          checkSignal(attempt)
-          pageTimedOut = error instanceof PdfOcrTimeoutError
-        }
-        if (pageTimedOut) {
-          await checkAttempt(attempt)
-          // 重建 worker 的系统故障不能被当成单页识别失败吞掉。
-          await session.reset()
-          await checkAttempt(attempt)
-        }
-        if (result?.text) {
-          const recognized = result
-          // 页结果与缓存共用同一授权边界；数据库异常必须触发队列重试。
-          await withAttempt(attempt, async (client) => {
-            await writePageRow(
-              client,
-              attempt.attachmentId,
-              page.pageNumber,
-              'ocr',
-              recognized.text,
-              recognized.confidence ?? null,
-            )
-            await writePageCache(
-              client,
-              attachment.userId,
-              attachment.sha256,
-              page.pageNumber,
-              recognized,
-            )
-          })
-          results.set(page.pageNumber, result)
-        } else {
-          failures.add(page.pageNumber)
-        }
+      const image = pageImages.get(page.pageNumber)
+      const recordFailure = async () => {
+        failures.add(page.pageNumber)
         completedPages += 1
-        await updateProgress(attempt, completedPages, plan.processablePageCount)
+        await syncProgress()
       }
-      if (timedOut) break
+      if (!image) {
+        // 页面渲染失败是本次失败，不写 empty，下一次仍可重试。
+        await recordFailure()
+        return
+      }
+
+      let text: string
+      try {
+        text = await recognizePdfPageImage(image, {
+          fileName: `page-${page.pageNumber}.jpg`,
+          ...(attempt.signal ? { signal: attempt.signal } : {}),
+        })
+      } catch (error) {
+        checkSignal(attempt)
+        if (error instanceof OcrServiceUnavailableError) {
+          stopped = true
+          throw error
+        }
+        if (!(error instanceof OcrPageRejectedError)) throw error
+        await recordFailure()
+        return
+      }
+
+      const recognized: PdfOcrPageResult = { text }
+      // 页结果与缓存共用同一授权边界；数据库异常必须触发队列重试。
+      await withAttempt(attempt, async (client) => {
+        await writePageRow(
+          client,
+          attempt.attachmentId,
+          page.pageNumber,
+          'ocr',
+          recognized.text,
+        )
+        await writePageCache(
+          client,
+          attachment.userId,
+          attachment.sha256,
+          page.pageNumber,
+          recognized,
+        )
+      })
+      results.set(page.pageNumber, recognized)
+      completedPages += 1
+      await syncProgress()
     }
 
-    if (timedOut) {
-      await markCanceled(attempt, plan.processablePageCount, completedPages)
-      return
-    }
+    const workers = Array.from(
+      {
+        length: Math.min(attachmentLimits.pdfOcrConcurrency, batch.length),
+      },
+      async () => {
+        while (!stopped && nextIndex < batch.length) {
+          const page = batch[nextIndex]
+          nextIndex += 1
+          if (page) await recognizePage(page)
+        }
+      },
+    )
+    const outcomes = await Promise.allSettled(workers)
+    // 服务不可用与取消必须终止整个任务，不能被当成单页失败吞掉。
+    const rejected = outcomes.find(
+      (outcome): outcome is PromiseRejectedResult =>
+        outcome.status === 'rejected',
+    )
+    if (rejected) throw rejected.reason
+    if (timedOut) break
+  }
 
-    // 去页眉只影响本次组装，页表与跨附件缓存永久保留单页原始识别文本。
-    stripRepeatedOcrMargins(results)
-    const hasUsableText =
-      plan.pages.some((page) => page.type === 'text' && page.text) ||
-      results.size > 0
-    if (!hasUsableText) {
-      await markFailed(
-        attempt,
-        ocrPages.length > 0
-          ? '扫描版 PDF 未能识别出文本，请确认扫描清晰度。'
-          : 'PDF 没有可读取的文本内容。',
-      )
-      return
-    }
-
-    const assembled = assemblePdfText({
-      plan,
-      results,
-      failures: [...failures],
-    })
-    const text = capPdfText(assembled, plan.pageCount)
-    if (!text) {
-      await markFailed(attempt, 'PDF 没有可读取的文本内容。')
-      return
-    }
-
-    await markReady(
+  if (timedOut) {
+    await markCanceled(
       attempt,
-      text,
-      plan.pageCount,
       plan.processablePageCount,
       completedPages,
-      failures.size > 0 ? '部分页面 OCR 失败，可在 OCR 页码中重试。' : null,
+      failures.size,
     )
-  } finally {
-    attempt.signal?.removeEventListener('abort', onAbort)
-    await abortTermination
-    await session?.terminate()
+    return
   }
+
+  // 去页眉只影响本次组装，页表与跨附件缓存永久保留单页原始识别文本。
+  stripRepeatedOcrMargins(results)
+  const hasUsableText =
+    plan.pages.some((page) => page.type === 'text' && page.text) ||
+    results.size > 0
+  if (!hasUsableText) {
+    await markFailed(
+      attempt,
+      ocrPages.length > 0
+        ? '扫描版 PDF 未能识别出文本，请确认扫描清晰度。'
+        : 'PDF 没有可读取的文本内容。',
+    )
+    return
+  }
+
+  const assembled = assemblePdfText({ plan, results })
+  const text = capPdfText(assembled)
+  if (!text) {
+    await markFailed(attempt, 'PDF 没有可读取的文本内容。')
+    return
+  }
+
+  await markReady(
+    attempt,
+    text,
+    plan.pageCount,
+    plan.processablePageCount,
+    completedPages,
+    failures.size,
+    failures.size > 0
+      ? `部分页面 OCR 失败（${failures.size} 页），可在 OCR 页码中重试。`
+      : null,
+    results,
+    [
+      ...new Set([
+        ...plan.pages
+          .filter((page) => page.type === 'text' || page.type === 'empty')
+          .map((page) => page.pageNumber),
+        ...results.keys(),
+      ]),
+    ],
+    Boolean(plan.truncated),
+  )
 }

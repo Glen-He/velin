@@ -5,8 +5,8 @@ import type { ChatModelId, ReasoningEffortId } from '@velin/contracts/chat'
 import { databasePool } from '../database/connection'
 import { bindAttachments, ChatAttachmentAccessError } from './attachments'
 import { archiveConversationTail } from './versions'
-import { enqueueContextJob } from './context-jobs'
-import { getOcrQueue } from '../ocr/queue'
+import { queueContextJob } from './context-jobs'
+import { enterpriseRevision } from '../enterprise/access'
 
 export class ChatConversationAccessError extends Error {}
 
@@ -192,7 +192,7 @@ export async function beginChatTurn(
     await client.query('commit')
     return { assistantMessageId, titleContent }
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()
@@ -223,12 +223,12 @@ export async function finalizeAssistantMessage(input: {
   inputTokens?: number
   outputTokens?: number
 }) {
-  // 队列初始化在事务外，任务与回复终态随后原子提交。
-  await getOcrQueue()
   const client = await databasePool.connect()
 
   try {
     await client.query('begin')
+    // 公司权限变更先锁资料版本再锁对话；终态提交使用相同顺序。
+    await enterpriseRevision(client, true)
     // 与编辑和级联删除采用相同锁顺序，避免回复行与对话行互相等待。
     await client.query(
       'select id from chat_conversation where id = $1 for update',
@@ -238,8 +238,9 @@ export async function finalizeAssistantMessage(input: {
       request_id: string | null
       active: boolean
       status: string
+      knowledge_valid: boolean
     }>(
-      'select request_id, active, status from chat_message where conversation_id = $1 and id = $2 for update',
+      'select request_id, active, status, knowledge_message_visible(knowledge_revision,user_id) as knowledge_valid from chat_message where conversation_id = $1 and id = $2 for update',
       [input.conversationId, input.messageId],
     )
     const requestId = input.requestId ?? message.rows[0]?.request_id
@@ -249,6 +250,8 @@ export async function finalizeAssistantMessage(input: {
       )
     }
     const current = message.rows[0]
+    const knowledgeChanged = Boolean(current && !current.knowledge_valid)
+    const finalStatus = knowledgeChanged ? 'failed' : input.status
     if (
       current &&
       (!current.active ||
@@ -277,7 +280,7 @@ export async function finalizeAssistantMessage(input: {
           input.messageId,
           input.content,
           input.reasoning,
-          input.status,
+          finalStatus,
           input.inputTokens ?? null,
           input.outputTokens ?? null,
         ],
@@ -294,17 +297,21 @@ export async function finalizeAssistantMessage(input: {
          where request_id = $1 and status = 'running'`,
         [
           requestId,
-          input.status,
+          finalStatus,
           input.inputTokens ?? null,
           input.outputTokens ?? null,
         ],
       )
     }
-    if (input.status === 'completed' || input.status === 'incomplete')
-      await enqueueContextJob(client, input.conversationId, input.messageId)
+    if (
+      (finalStatus === 'completed' || finalStatus === 'incomplete') &&
+      Boolean(input.content || input.reasoning)
+    )
+      await queueContextJob(client, input.conversationId, input.messageId)
     await client.query('commit')
+    return { knowledgeChanged }
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()

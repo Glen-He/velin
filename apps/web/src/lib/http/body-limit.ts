@@ -1,4 +1,3 @@
-import { attachmentLimits } from '@velin/contracts/attachments'
 import { avatarLimits } from '@velin/contracts/policy'
 
 const jsonBodyLimit = 1024 * 1024
@@ -11,15 +10,21 @@ export async function limitRequestBody(
   if (!request.body) return request
   const pathname = new URL(request.url).pathname
   const limit =
-    pathname === '/api/avatars'
-      ? avatarLimits.uploadBytes
-      : pathname === '/api/chat/attachments'
-        ? attachmentLimits.requestBytes
-        : jsonBodyLimit
+    pathname === '/api/avatars' ? avatarLimits.uploadBytes : jsonBodyLimit
   const oversized = () =>
     Response.json(
       { error: 'payload_too_large', message: '请求内容过大，请缩小后重试。' },
       { status: 413 },
+    )
+  const interruptedResponse = () =>
+    Response.json(
+      {
+        error: request.signal.aborted ? 'request_cancelled' : 'request_timeout',
+        message: request.signal.aborted
+          ? '请求已中断，请重试。'
+          : '请求内容接收超时，请重试。',
+      },
+      { status: 408 },
     )
   const declared = Number(request.headers.get('content-length'))
   if (Number.isFinite(declared) && declared > limit) return oversized()
@@ -40,18 +45,7 @@ export async function limitRequestBody(
   try {
     while (true) {
       const { done, value } = await reader.read()
-      if (interrupted)
-        return Response.json(
-          {
-            error: request.signal.aborted
-              ? 'request_cancelled'
-              : 'request_timeout',
-            message: request.signal.aborted
-              ? '请求已中断，请重试。'
-              : '请求内容接收超时，请重试。',
-          },
-          { status: 408 },
-        )
+      if (interrupted) return interruptedResponse()
       if (done) break
       size += value.byteLength
       if (size > limit) {
@@ -77,6 +71,8 @@ export async function limitRequestBody(
       }
     }
   } catch {
+    // 取消与读取失败可能同时发生；已中断的请求仍按客户端取消或超时反馈。
+    if (interrupted) return interruptedResponse()
     return Response.json(
       { error: 'invalid_body', message: '请求内容不完整或格式无效，请重试。' },
       { status: 400 },
@@ -86,7 +82,7 @@ export async function limitRequestBody(
     request.signal.removeEventListener('abort', interrupt)
     reader.releaseLock()
   }
-  if (blockSize) chunks.push(block!.subarray(0, blockSize))
+  if (blockSize && block) chunks.push(block.subarray(0, blockSize))
   const bytes = new Uint8Array(size)
   let offset = 0
   for (const chunk of chunks) {

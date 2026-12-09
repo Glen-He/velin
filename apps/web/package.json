@@ -8,6 +8,8 @@
   },
   "scripts": {
     "account:access": "node --conditions=react-server --env-file-if-exists=.env.local --import tsx scripts/account-access.ts",
+    "enterprise:admin": "node --conditions=react-server --env-file-if-exists=.env.local --import tsx scripts/enterprise-admin.ts",
+    "registration:access": "node --conditions=react-server --env-file-if-exists=.env.local --import tsx scripts/registration-access.ts",
     "eval:memory": "node --conditions=react-server --env-file-if-exists=.env.local --import tsx scripts/evaluate-memory.ts",
     "dev": "NODE_ENV=development node --env-file-if-exists=.env.local --import tsx scripts/web-server.ts development",
     "build": "node --import tsx scripts/next-cli.ts build",
@@ -20,13 +22,13 @@
     "db:rollback": "node --env-file-if-exists=.env.local --import tsx src/lib/database/migrate.ts down",
     "test": "node --conditions=react-server --import tsx --test tests/*.test.ts && node --conditions=react-server --import tsx --test --test-concurrency=1 tests/runtime/*.test.ts && node --import tsx --test tests/rendering/*.test.ts",
     "test:pages": "pnpm build && node --conditions=react-server --import tsx --test tests/framework/*.test.ts",
-    "test:ocr-load": "VELIN_OCR_LOAD_TEST=1 node --conditions=react-server --import tsx --test tests/runtime/ocr-load.test.ts"
+    "test:ocr-load": "VELIN_OCR_LOAD_TEST=1 node --conditions=react-server --import tsx --test tests/runtime/ocr-load.test.ts",
+    "test:search-benchmark": "VELIN_SEARCH_BENCHMARK=1 node --conditions=react-server --import tsx --test tests/runtime/search-benchmark.test.ts"
   },
   "dependencies": {
     "@better-auth/electron": "1.7.6",
     "@better-auth/passkey": "1.7.6",
-    "@tesseract.js-data/chi_sim": "1.0.0",
-    "@tesseract.js-data/eng": "1.0.0",
+    "@napi-rs/canvas": "1.0.11",
     "@velin/contracts": "workspace:*",
     "@velin/ui": "workspace:*",
     "better-auth": "1.7.6",
@@ -43,10 +45,9 @@
     "qr-code-styling": "1.9.2",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "react-easy-crop": "^6.2.3",
+    "react-easy-crop": "6.2.3",
     "server-only": "0.0.1",
     "sharp": "0.35.5",
-    "tesseract.js": "7.0.0",
     "tsx": "4.23.15",
     "yauzl": "3.4.0",
     "zod": "4.6.5"

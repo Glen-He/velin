@@ -8,14 +8,17 @@ import { config } from '../config'
 
 export const chatModel = defaultChatModel
 
-export const deepseek = config.chat.deepseekApiKey
+// 支持 DeepSeek 及任意兼容 OpenAI Responses 协议的企业模型网关（通过 CHAT_API_BASE_URL / CHAT_API_KEY 配置）。
+export const chatClient = config.chat.apiKey
   ? new OpenAI({
-      apiKey: config.chat.deepseekApiKey,
-      baseURL: 'https://api.deepseek.com',
+      apiKey: config.chat.apiKey,
+      baseURL: config.chat.apiBaseUrl,
       maxRetries: 0,
       timeout: chatTimeouts.generationMs,
     })
   : null
+
+export const deepseek = chatClient
 
 export function providerUserId(userId: string) {
   return createHash('sha256').update('velin:').update(userId).digest('hex')

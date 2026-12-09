@@ -13,8 +13,9 @@ if (enabled) {
       'velin-production-fixture-secret-at-least-32-characters',
     APP_URL: 'https://velin.example.test',
     PASSKEY_RP_ID: 'velin.example.test',
-    GOOGLE_CLIENT_ID: 'fixture-client-id',
-    GOOGLE_CLIENT_SECRET: 'fixture-client-secret',
+    GOOGLE_CLIENT_ID: '',
+    GOOGLE_CLIENT_SECRET: '',
+    REGISTRATION_MODE: 'allowlist',
     DEEPSEEK_API_KEY: 'fixture-not-used-for-model-requests',
     EMAIL_TRANSPORT: 'smtp',
     SMTP_HOST: '127.0.0.1',
@@ -36,6 +37,10 @@ test(
     const app = await createApiFixture()
     const ctx = await auth.$context
     const email = `production-${crypto.randomUUID()}@example.test`
+    await db.query(
+      "insert into registration_access(email,expires_at) values($1,now()+interval '1 day')",
+      [email],
+    )
     const user = await ctx.internalAdapter.createUser(
       { name: email, email, emailVerified: true },
       { method: 'email-password' },
@@ -138,6 +143,8 @@ test(
         await app.request('/api/auth/capabilities')
       ).json()
       assert.equal(capabilities.developmentEmailPreview, false)
+      assert.equal(capabilities.google, false)
+      assert.equal(capabilities.registration, 'allowlist')
       const directDelivery = await post(
         '/api/auth/email-otp/send-verification-otp',
         { email, type: 'email-verification' },
@@ -198,6 +205,7 @@ test(
       )
     } finally {
       await db.query('delete from "user" where id = $1', [user.id])
+      await db.query('delete from registration_access where email=$1', [email])
       await db.query('delete from "rateLimit" where key like $1', [
         `velin:security:%:${user.id}`,
       ])

@@ -1,13 +1,19 @@
 import { z } from 'zod'
 import { attachmentLimits, isImageMimeType } from '@velin/contracts/attachments'
-import { extractAttachmentText } from '../src/lib/documents/extract'
+import { open, readFile } from 'node:fs/promises'
+import { isAttachmentTempPath } from '../src/lib/chat/attachment-temp'
+import {
+  extractAttachmentText,
+  needsFullDocumentBytes,
+} from '../src/lib/documents/extract'
+
+const textPrefixBytes = attachmentLimits.characters * 4 + 16_384
 
 const inputSchema = z
   .object({
     mimeType: z.string().max(100),
-    bytes: z
-      .instanceof(Uint8Array)
-      .refine((value) => value.length <= attachmentLimits.fileBytes),
+    filePath: z.string().min(1).max(4096).refine(isAttachmentTempPath),
+    sizeBytes: z.number().int().positive().max(attachmentLimits.fileBytes),
   })
   .strict()
 
@@ -21,12 +27,27 @@ function sendResult(value: unknown) {
   })
 }
 
+async function readTextPrefix(filePath: string, sizeBytes: number) {
+  const handle = await open(filePath, 'r')
+  try {
+    const length = Math.min(sizeBytes, textPrefixBytes)
+    const buffer = Buffer.alloc(length)
+    const { bytesRead } = await handle.read(buffer, 0, length, 0)
+    return buffer.subarray(0, bytesRead)
+  } finally {
+    await handle.close()
+  }
+}
+
 process.once('message', async (value: unknown) => {
   try {
     const input = inputSchema.parse(value)
     if (isImageMimeType(input.mimeType)) {
+      if (input.sizeBytes > attachmentLimits.imageBytes)
+        throw new Error('图片过大，单张不能超过 5 MB。')
+      const bytes = await readFile(input.filePath)
       const sharp = (await import('sharp')).default
-      const image = sharp(input.bytes, {
+      const image = sharp(bytes, {
         limitInputPixels: attachmentLimits.imagePixels,
         failOn: 'error',
       })
@@ -55,11 +76,24 @@ process.once('message', async (value: unknown) => {
       await sendResult({
         ok: true,
         text: '',
+        extractionStatus: 'complete',
         thumbnail: `data:image/jpeg;base64,${thumbnail.toString('base64')}`,
       })
     } else {
-      const text = await extractAttachmentText(input.mimeType, input.bytes)
-      await sendResult({ ok: true, text })
+      const bytes = needsFullDocumentBytes(input.mimeType)
+        ? await readFile(input.filePath)
+        : await readTextPrefix(input.filePath, input.sizeBytes)
+      if (bytes.length > attachmentLimits.fileBytes)
+        throw new Error('文件超出处理上限。')
+      const extracted = await extractAttachmentText(input.mimeType, bytes)
+      await sendResult({
+        ok: true,
+        ...extracted,
+        extractionStatus:
+          bytes.length < input.sizeBytes
+            ? 'partial'
+            : extracted.extractionStatus,
+      })
     }
   } catch {
     // 子进程只返回固定文案，不跨进程传播库的错误对象或输入片段。

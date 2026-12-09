@@ -1,4 +1,10 @@
-import { attachmentLimits } from '@velin/contracts/attachments'
+import {
+  attachmentLimits,
+  attachmentMimeType,
+  attachmentUploadHeaders,
+  formatByteSize,
+  isImageMimeType,
+} from '@velin/contracts/attachments'
 import {
   chatAttachmentUploadRequestSchema,
   chatPendingAttachmentsRequestSchema,
@@ -8,89 +14,161 @@ import { withApiBoundary } from '@/lib/http/api-handler'
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 
-const postHandler = withApiBoundary(async (request) => {
-  const { chatJson, getChatSession, rejectBrowserChatRequest } = await import(
-    '@/lib/chat/api'
-  )
-  const rejected = rejectBrowserChatRequest(request)
-  if (rejected) return rejected
-
-  if (
-    request.headers.get('content-type')?.split(';', 1)[0].trim() !==
-    'multipart/form-data'
-  ) {
-    return chatJson({ message: '附件请求格式无效。' }, 400)
-  }
-
-  const session = await getChatSession(request)
-  if (!session) return chatJson({ message: '请先登录。' }, 401)
-
-  const form = await request.formData().catch(() => null)
-  const file = form?.get('file')
-  if (!(file instanceof File) || file.size === 0) {
-    return chatJson({ message: '请选择要添加的文件。' }, 400)
-  }
-  if (file.size > attachmentLimits.fileBytes) {
-    return chatJson({ message: '文件过大，单个文件不能超过 20 MB。' }, 413)
-  }
-  const pageRangeValue = form?.get('pageRange')
-  if (
-    pageRangeValue !== null &&
-    (typeof pageRangeValue !== 'string' || pageRangeValue.length > 120)
-  ) {
-    return chatJson({ message: 'OCR 页码格式无效。' }, 400)
-  }
-  const pageRange =
-    typeof pageRangeValue === 'string' ? pageRangeValue : undefined
-  const conversationIdValue = form?.get('conversationId')
-  if (conversationIdValue !== null && typeof conversationIdValue !== 'string') {
-    return chatJson({ message: '对话请求格式无效。' }, 400)
-  }
-  const parsedRequest = chatAttachmentUploadRequestSchema.safeParse({
-    accountId: form?.get('accountId'),
-    name: file.name,
-    mimeType: file.type || 'application/octet-stream',
-    ...(pageRange !== undefined ? { pageRange } : {}),
-    ...(typeof conversationIdValue === 'string'
-      ? { conversationId: conversationIdValue }
-      : {}),
-  })
-  if (!parsedRequest.success) {
-    return chatJson({ message: '附件请求格式无效。' }, 400)
-  }
-  // 新会话没有可校验的所属资源，显式绑定发起选择时的账号，拒绝换号后的迟到上传。
-  if (parsedRequest.data.accountId !== session.user.id)
-    return chatJson({ message: '登录状态已变化，请重新添加附件。' }, 409)
-
-  const {
-    ChatAttachmentAccessError,
-    ChatAttachmentQuotaError,
-    ChatAttachmentValidationError,
-    storeAttachment,
-  } = await import('@/lib/chat/attachments')
-
+function decodedHeader(request: Request, name: string) {
+  const value = request.headers.get(name)
+  if (value === null) return null
   try {
-    const attachment = await storeAttachment(session.user.id, {
-      name: parsedRequest.data.name,
-      bytes: new Uint8Array(await file.arrayBuffer()),
-      pageRange: parsedRequest.data.pageRange,
-      conversationId: parsedRequest.data.conversationId,
-      signal: request.signal,
-    })
-    return chatJson({ attachment })
-  } catch (error) {
-    if (error instanceof ChatAttachmentValidationError) {
-      return chatJson({ message: error.message }, 400)
-    }
-    if (error instanceof ChatAttachmentQuotaError) {
-      return chatJson({ message: error.message }, 429)
-    }
-    if (error instanceof ChatAttachmentAccessError) {
-      return chatJson({ message: error.message }, 404)
-    }
-    throw error
+    return decodeURIComponent(value)
+  } catch {
+    return undefined
   }
-})
+}
+
+const postHandler = withApiBoundary(
+  async (request) => {
+    const { chatJson, getChatSession, rejectBrowserChatRequest } = await import(
+      '@/lib/chat/api'
+    )
+    const rejected = rejectBrowserChatRequest(request)
+    if (rejected) return rejected
+
+    if (
+      request.headers.get('content-type')?.split(';', 1)[0].trim() !==
+      'application/octet-stream'
+    ) {
+      return chatJson({ message: '附件请求格式无效。' }, 400)
+    }
+
+    const session = await getChatSession(request)
+    if (!session) {
+      await request.body?.cancel().catch(() => {})
+      return chatJson({ message: '请先登录。' }, 401)
+    }
+
+    const accountId = decodedHeader(request, attachmentUploadHeaders.accountId)
+    const name = decodedHeader(request, attachmentUploadHeaders.fileName)
+    const pageRange = decodedHeader(request, attachmentUploadHeaders.pageRange)
+    const conversationId = decodedHeader(
+      request,
+      attachmentUploadHeaders.conversationId,
+    )
+    if (
+      typeof accountId !== 'string' ||
+      typeof name !== 'string' ||
+      pageRange === undefined ||
+      conversationId === undefined
+    ) {
+      await request.body?.cancel().catch(() => {})
+      return chatJson({ message: '附件请求格式无效。' }, 400)
+    }
+    const mimeType = attachmentMimeType(name)
+    if (!mimeType) {
+      await request.body?.cancel().catch(() => {})
+      return chatJson({ message: '不支持这种文件类型。' }, 400)
+    }
+
+    const parsedRequest = chatAttachmentUploadRequestSchema.safeParse({
+      accountId,
+      name,
+      mimeType,
+      ...(pageRange !== null ? { pageRange } : {}),
+      ...(conversationId !== null ? { conversationId } : {}),
+    })
+    if (!parsedRequest.success) {
+      await request.body?.cancel().catch(() => {})
+      return chatJson({ message: '附件请求格式无效。' }, 400)
+    }
+    // 新会话没有可校验的所属资源，显式绑定发起选择时的账号，拒绝换号后的迟到上传。
+    if (parsedRequest.data.accountId !== session.user.id) {
+      await request.body?.cancel().catch(() => {})
+      return chatJson({ message: '登录状态已变化，请重新添加附件。' }, 409)
+    }
+
+    const contentLength = Number(request.headers.get('content-length'))
+    if (!Number.isSafeInteger(contentLength) || contentLength <= 0) {
+      await request.body?.cancel().catch(() => {})
+      return chatJson({ message: '附件内容长度无效。' }, 411)
+    }
+    if (contentLength > attachmentLimits.fileBytes) {
+      await request.body?.cancel().catch(() => {})
+      return chatJson(
+        {
+          message: `文件过大，单个文件不能超过 ${formatByteSize(attachmentLimits.fileBytes)}。`,
+        },
+        413,
+      )
+    }
+    if (
+      isImageMimeType(mimeType) &&
+      contentLength > attachmentLimits.imageBytes
+    ) {
+      await request.body?.cancel().catch(() => {})
+      return chatJson(
+        {
+          message: `图片过大，单张不能超过 ${formatByteSize(attachmentLimits.imageBytes)}。`,
+        },
+        413,
+      )
+    }
+
+    const {
+      ChatAttachmentAccessError,
+      ChatAttachmentQuotaError,
+      ChatAttachmentValidationError,
+      storeAttachment,
+    } = await import('@/lib/chat/attachments')
+    const { AttachmentUploadIncompleteError, AttachmentUploadTooLargeError } =
+      await import('@/lib/chat/attachment-upload')
+    const { AttachmentUploadUnavailableError } = await import(
+      '@/lib/chat/attachment-errors'
+    )
+
+    try {
+      const attachment = await storeAttachment(session.user.id, {
+        name: parsedRequest.data.name,
+        sizeBytes: contentLength,
+        request,
+        pageRange: parsedRequest.data.pageRange,
+        conversationId: parsedRequest.data.conversationId,
+      })
+      return chatJson({ attachment })
+    } catch (error) {
+      void request.body?.cancel().catch(() => {})
+      if (error instanceof AttachmentUploadTooLargeError) {
+        return chatJson(
+          {
+            message: `文件过大，单个文件不能超过 ${formatByteSize(attachmentLimits.fileBytes)}。`,
+          },
+          413,
+        )
+      }
+      if (error instanceof AttachmentUploadIncompleteError) {
+        return chatJson(
+          {
+            message: request.signal.aborted
+              ? '上传已中断，请重新添加。'
+              : '附件内容不完整，请重新添加。',
+          },
+          error.interrupted ? 408 : 400,
+        )
+      }
+      if (error instanceof AttachmentUploadUnavailableError) {
+        return chatJson({ message: error.message }, 503)
+      }
+      if (error instanceof ChatAttachmentValidationError) {
+        return chatJson({ message: error.message }, 400)
+      }
+      if (error instanceof ChatAttachmentQuotaError) {
+        return chatJson({ message: error.message }, 429)
+      }
+      if (error instanceof ChatAttachmentAccessError) {
+        return chatJson({ message: error.message }, 404)
+      }
+      throw error
+    }
+  },
+  { rawBody: true },
+)
 
 const getHandler = withApiBoundary(async (request) => {
   const { chatJson, getChatSession, rejectBrowserChatRequest } = await import(

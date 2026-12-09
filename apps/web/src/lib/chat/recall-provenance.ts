@@ -25,9 +25,9 @@ export async function collectRecallDependencies(
   database: Pick<PoolClient, 'query'> = databasePool,
 ) {
   const rows = await database.query<{ recall_dependencies: unknown }>(
-    `(select recall_dependencies from chat_message where active and role = 'assistant'
+    `(select recall_dependencies from chat_context_message chat_message where active and role = 'assistant'
       and conversation_id = $1 and sequence < $2::bigint order by sequence desc limit 1)
-     union all select recall_dependencies from chat_message where active and role = 'assistant' and id = any($3::uuid[])`,
+     union all select recall_dependencies from chat_context_message chat_message where active and role = 'assistant' and id = any($3::uuid[])`,
     [conversationId, before, evidence.map((candidate) => candidate.messageId)],
   )
   const messages = new Map(

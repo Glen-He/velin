@@ -7,7 +7,7 @@ import { requestContext } from './request-context'
 // Route Handler 共用边界；请求体在业务解析前限制大小，Cookie 写入口额外校验 Origin。
 export function withApiBoundary<T = unknown>(
   handler: (request: Request, context: T) => Response | Promise<Response>,
-  options: { security?: boolean } = {},
+  options: { security?: boolean; rawBody?: boolean } = {},
 ) {
   return async (request: Request, context: T) => {
     const requestId = crypto.randomUUID()
@@ -15,7 +15,10 @@ export function withApiBoundary<T = unknown>(
     return requestContext.run({ requestId }, async () => {
       const execute = async () => {
         try {
-          const bounded = await limitRequestBody(request)
+          // 流式上传由业务自己消费请求流并写入文件；其余入口在解析前统一限量缓冲。
+          const bounded = options.rawBody
+            ? request
+            : await limitRequestBody(request)
           if (bounded instanceof Response) return bounded
           if (options.security) {
             const { config } = await import('../config')
@@ -34,12 +37,23 @@ export function withApiBoundary<T = unknown>(
         }
       }
       const response = await execute()
-      response.headers.set('X-Request-ID', requestId)
+      let finalResponse = response
+      try {
+        response.headers.set('X-Request-ID', requestId)
+      } catch {
+        const headers = new Headers(response.headers)
+        headers.set('X-Request-ID', requestId)
+        finalResponse = new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        })
+      }
       logger.info('http.completed', {
-        status: response.status,
+        status: finalResponse.status,
         durationMs: Math.round(performance.now() - startedAt),
       })
-      return response
+      return finalResponse
     })
   }
 }

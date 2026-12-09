@@ -1,3 +1,4 @@
+import { storeTestAttachment as storeAttachment } from '../fixtures/attachment'
 import assert from 'node:assert/strict'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
@@ -8,7 +9,12 @@ import { test } from 'node:test'
 
 const execFileAsync = promisify(execFile)
 const enabled = Boolean(process.env.VELIN_TEST_DATABASE_URL)
-const loadEnabled = enabled && process.env.VELIN_OCR_LOAD_TEST === '1'
+// 压测现在调用真实远端识别服务：必须显式提供可用密钥，替身密钥不构成压测证据。
+const loadEnabled =
+  enabled &&
+  process.env.VELIN_OCR_LOAD_TEST === '1' &&
+  Boolean(process.env.DEEPSEEK_API_KEY) &&
+  process.env.DEEPSEEK_API_KEY !== 'fixture'
 
 if (enabled) {
   const url = new URL(process.env.VELIN_TEST_DATABASE_URL!)
@@ -41,7 +47,7 @@ test(
     const { databasePool: db } = await import(
       '../../src/lib/database/connection'
     )
-    const { storeAttachment, loadAttachmentStatus } = await import(
+    const { loadAttachmentStatus } = await import(
       '../../src/lib/chat/attachments'
     )
     const { stopOcrQueue, getOcrQueue, ocrQueueName } = await import(

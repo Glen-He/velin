@@ -2,60 +2,31 @@ import 'server-only'
 
 import { attachmentLimits } from '@velin/contracts/attachments'
 import { truncateText } from '@velin/contracts/policy'
-import { access, copyFile, mkdir } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { meaningfulCharacterCount, normalizeDocumentText } from '../chat/text'
 
-export const pdfOcrEngineVersion = 'tesseract-7-layout-v2'
-export const pdfOcrBudgetMs = 60 * 60_000
-const pdfOcrPageTimeoutMs = 60_000
+// 扫描页由远端 DeepSeek OCR 识别；引擎版本变化会使既有逐页缓存失效。
+export const pdfOcrEngineVersion = 'deepseek-ocr-v1'
+export const pdfOcrBudgetMs = attachmentLimits.pdfOcrBudgetMs
 const pdfTextPageMinimumCharacters = 12
-const pdfOcrLowConfidence = 65
-const ocrLanguageDataDir = join(tmpdir(), 'velin-tessdata')
 const require = createRequire(import.meta.url)
 
 export class PdfOcrInputError extends Error {}
-export class PdfOcrTimeoutError extends Error {}
 
 type PdfPageNode = {
   type?: string
   text?: string
-  children?: Array<{
-    type?: string
-    metadata?: { attachmentName?: string }
-    bounds?: { x?: number; y?: number; width?: number; height?: number }
-  }>
   metadata?: {
     pageNumber?: number
-    pageWidth?: number
-    pageHeight?: number
   }
-}
-
-type OcrWord = {
-  text?: string
-  bbox?: { x0?: number; x1?: number; y0?: number }
-}
-
-type OcrLine = {
-  bbox?: { y0?: number }
-  words?: OcrWord[]
-}
-
-type OcrPageData = {
-  text?: string
-  confidence?: number
-  blocks?: Array<{
-    paragraphs?: Array<{ lines?: OcrLine[] }>
-  }> | null
 }
 
 export type PdfOcrPageResult = {
   text: string
-  confidence?: number
 }
 
 export type PdfPagePlan = {
@@ -67,20 +38,9 @@ export type PdfPagePlan = {
 export type PdfPlan = {
   pageCount: number
   pages: PdfPagePlan[]
-  requestedPages: number[]
-  outsideRangePages: number[]
-  ocrPageNumbers: number[]
   processablePageCount: number
-}
-
-type OcrWorker = {
-  setParameters(parameters: Record<string, string>): Promise<unknown>
-  recognize(
-    image: Buffer,
-    options: { rotateAuto: boolean },
-    output: { text: boolean; blocks: boolean },
-  ): Promise<{ data: OcrPageData }>
-  terminate(): Promise<unknown>
+  thumbnail?: string
+  truncated?: boolean
 }
 
 export function hasPdfHeader(bytes: Uint8Array) {
@@ -88,6 +48,16 @@ export function hasPdfHeader(bytes: Uint8Array) {
     bytes.subarray(0, 1024),
   )
   return header.includes('%PDF-')
+}
+
+// 识别服务把版面坐标与引用标记写进正文；保留标记内的文字，只去掉标记与坐标框。
+const boxMarkup = /<[|｜]box[|｜]>\s*\[\[[^\]]*\]\]\s*<[|｜]\/box[|｜]>/giu
+const refMarkup = /<[|｜]\/?ref[|｜]>/giu
+
+export function cleanRecognizedText(text: string) {
+  return normalizeDocumentText(
+    text.replace(boxMarkup, '').replace(refMarkup, ''),
+  )
 }
 
 function pdfPageNodes(ast: { content?: unknown }): PdfPageNode[] {
@@ -101,208 +71,6 @@ function pdfPageNodes(ast: { content?: unknown }): PdfPageNode[] {
       (left, right) =>
         (left.metadata?.pageNumber ?? 0) - (right.metadata?.pageNumber ?? 0),
     )
-}
-
-function formatPageRanges(pages: number[], separator = '、', dash = '–') {
-  const sorted = [...new Set(pages)].sort((left, right) => left - right)
-  const parts: string[] = []
-  for (let index = 0; index < sorted.length; ) {
-    let end = index
-    while (end + 1 < sorted.length && sorted[end + 1] === sorted[end] + 1) {
-      end += 1
-    }
-    parts.push(
-      index === end
-        ? String(sorted[index])
-        : `${sorted[index]}${dash}${sorted[end]}`,
-    )
-    index = end + 1
-  }
-  return parts.join(separator)
-}
-
-function formatLowConfidencePages(
-  pages: Array<{ pageNumber: number; confidence?: number }>,
-) {
-  const shown = pages
-    .slice(0, 6)
-    .map((page) => `${page.pageNumber}（${Math.round(page.confidence ?? 0)}%）`)
-  return shown.join('、') + (pages.length > 6 ? ` 等 ${pages.length} 页` : '')
-}
-
-function selectPdfPageImages(
-  page: PdfPageNode,
-  dataByName: Map<string, string>,
-) {
-  const images: Array<{
-    buffer: Buffer
-    area: number
-    x: number
-    y: number
-  }> = []
-
-  for (const child of page.children ?? []) {
-    if (child.type !== 'image') continue
-    const name = child.metadata?.attachmentName
-    if (!name) continue
-    const data = dataByName.get(name)
-    if (!data) continue
-    const buffer = Buffer.from(data, 'base64')
-    if (buffer.length === 0) continue
-    images.push({
-      buffer,
-      area:
-        Math.max(0, child.bounds?.width ?? 0) *
-        Math.max(0, child.bounds?.height ?? 0),
-      x: child.bounds?.x ?? 0,
-      y: child.bounds?.y ?? 0,
-    })
-  }
-
-  if (images.length === 0) return []
-  images.sort(
-    (left, right) =>
-      right.area - left.area || right.buffer.length - left.buffer.length,
-  )
-
-  const pageArea =
-    (page.metadata?.pageWidth ?? 0) * (page.metadata?.pageHeight ?? 0)
-  const largest = images[0]
-  if (!largest) return []
-  const largestRatio =
-    pageArea > 0 && largest.area > 0 ? largest.area / pageArea : 1
-  if (largestRatio < 0.1) return []
-  if (images.length === 1 || largestRatio >= 0.5) return [largest.buffer]
-
-  const totalArea = images.reduce((sum, image) => sum + image.area, 0)
-  if (pageArea > 0 && totalArea / pageArea >= 0.5) {
-    // 整页扫描可能被拆成多块图片，按位置拼回阅读顺序。
-    return images
-      .filter((image) => image.area / pageArea >= 0.05)
-      .sort((left, right) => left.y - right.y || left.x - right.x)
-      .map((image) => image.buffer)
-  }
-  return [largest.buffer]
-}
-
-function median(values: number[]) {
-  if (values.length === 0) return 0
-  const sorted = [...values].sort((left, right) => left - right)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 1
-    ? (sorted[middle] ?? 0)
-    : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
-}
-
-function layoutOcrText(data: OcrPageData) {
-  const flat = typeof data.text === 'string' ? data.text : ''
-  if (!Array.isArray(data.blocks) || data.blocks.length === 0) return flat
-
-  const lines: Array<{
-    words: Array<{ text: string; x0: number; x1: number }>
-    y0: number
-  }> = []
-  for (const block of data.blocks) {
-    for (const paragraph of block.paragraphs ?? []) {
-      for (const line of paragraph.lines ?? []) {
-        const words: Array<{ text: string; x0: number; x1: number }> = []
-        for (const word of line.words ?? []) {
-          const text = (word.text ?? '').trim()
-          if (!text) continue
-          words.push({
-            text,
-            x0: word.bbox?.x0 ?? 0,
-            x1: word.bbox?.x1 ?? 0,
-          })
-        }
-        if (words.length > 0) {
-          lines.push({
-            words,
-            y0: line.bbox?.y0 ?? line.words?.[0]?.bbox?.y0 ?? 0,
-          })
-        }
-      }
-    }
-  }
-  if (lines.length === 0) return flat
-
-  const glyphWidths: number[] = []
-  for (const line of lines) {
-    for (const word of line.words) {
-      if (word.text.length > 0) {
-        glyphWidths.push((word.x1 - word.x0) / word.text.length)
-      }
-    }
-  }
-  const characterWidth = median(glyphWidths.filter((value) => value > 0)) || 8
-
-  let minX = Infinity
-  for (const line of lines) {
-    for (const word of line.words) minX = Math.min(minX, word.x0)
-  }
-  if (!Number.isFinite(minX)) minX = 0
-
-  lines.sort((left, right) => left.y0 - right.y0)
-  const pitches: number[] = []
-  for (let index = 1; index < lines.length; index += 1) {
-    const current = lines[index]
-    const previous = lines[index - 1]
-    if (current && previous) pitches.push(current.y0 - previous.y0)
-  }
-  const linePitch =
-    median(pitches.filter((value) => value > characterWidth)) ||
-    median(pitches.filter((value) => value > 0)) ||
-    characterWidth * 2
-  const rowBand = 0.4 * linePitch
-
-  const rows: Array<{
-    words: Array<{ text: string; x0: number; x1: number }>
-    y0: number
-  }> = []
-  for (const line of lines) {
-    const last = rows[rows.length - 1]
-    if (last && line.y0 - last.y0 <= rowBand) {
-      last.words.push(...line.words)
-    } else {
-      rows.push({ words: [...line.words], y0: line.y0 })
-    }
-  }
-
-  const output: string[] = []
-  let previousY: number | null = null
-  for (const row of rows) {
-    if (previousY !== null && row.y0 - previousY > 1.8 * linePitch) {
-      output.push('')
-    }
-    previousY = row.y0
-
-    let text = ''
-    let column = 0
-    const words = [...row.words].sort((left, right) => left.x0 - right.x0)
-    for (const word of words) {
-      const target = Math.min(
-        1000,
-        Math.max(column, Math.round((word.x0 - minX) / characterWidth)),
-      )
-      if (text.length === 0) {
-        if (target >= 3) {
-          text += ' '.repeat(target)
-          column = target
-        }
-      } else if (target - column >= 3) {
-        // 只有明显大于词间距的横向间隙才作为分栏/缩进保留。
-        text += ' '.repeat(target - column)
-        column = target
-      } else if (!text.endsWith(' ')) {
-        text += ' '
-        column += 1
-      }
-      text += word.text
-      column += word.text.length
-    }
-    output.push(text.trimEnd())
-  }
-  return output.join('\n')
 }
 
 function marginKey(line: string) {
@@ -368,68 +136,6 @@ export function stripRepeatedOcrMargins(
   }
 }
 
-async function preparePdfPageImage(bytes: Buffer) {
-  const sharp = (await import('sharp')).default
-  const image = sharp(bytes, {
-    failOn: 'error',
-    limitInputPixels: attachmentLimits.imagePixels,
-  })
-  const metadata = await image.metadata()
-  const width = metadata.width ?? 0
-  const height = metadata.height ?? 0
-  if (width <= 0 || height <= 0) {
-    throw new Error('OCR image dimensions are unavailable.')
-  }
-
-  let pipeline = image
-    .rotate()
-    .flatten({ background: '#ffffff' })
-    .grayscale()
-    .normalize()
-  if (width < 1800) {
-    // 按图像宽度放大较小扫描，不据此推断页面的实际 DPI。
-    pipeline = pipeline.resize({
-      width: Math.min(3000, Math.round(width * 2)),
-      kernel: 'lanczos3',
-    })
-  } else if (width > 5000) {
-    pipeline = pipeline.resize({ width: 5000, kernel: 'lanczos3' })
-  }
-  return pipeline.sharpen({ sigma: 1 }).png().toBuffer()
-}
-
-function withTimeout<T>(promise: Promise<T>, milliseconds: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), milliseconds)
-  })
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer) clearTimeout(timer)
-  })
-}
-
-function ocrLanguageSource(code: 'eng' | 'chi_sim') {
-  const packageName = `@tesseract.js-data/${code}`
-  try {
-    // 使用明确的包入口，避免构建器把动态目录下的训练文件当作 JavaScript 模块。
-    const data = (
-      code === 'eng'
-        ? require('@tesseract.js-data/eng')
-        : require('@tesseract.js-data/chi_sim')
-    ) as { langPath?: string }
-    if (data.langPath) return join(data.langPath, `${code}.traineddata.gz`)
-  } catch {
-    // 打包后回退到应用目录下的依赖路径。
-  }
-  return join(
-    process.cwd(),
-    'node_modules',
-    packageName,
-    '4.0.0',
-    `${code}.traineddata.gz`,
-  )
-}
-
 function officeParserPdfWorkerSrc() {
   try {
     const officeParserRequire = createRequire(require.resolve('officeparser'))
@@ -441,88 +147,131 @@ function officeParserPdfWorkerSrc() {
   }
 }
 
-function ocrWorkerPath() {
-  // Next 会把 require.resolve 改写成打包模块 ID，worker_threads 只接受真实文件路径。
-  return join(
-    process.cwd(),
-    'node_modules',
-    'tesseract.js',
-    'src',
-    'worker-script',
-    'node',
-    'index.js',
-  )
-}
-
-async function ensureOcrLanguageData() {
-  await mkdir(ocrLanguageDataDir, { recursive: true })
-  for (const code of ['eng', 'chi_sim'] as const) {
-    const target = join(ocrLanguageDataDir, `${code}.traineddata.gz`)
-    try {
-      await access(target)
-      continue
-    } catch {
-      // 首次 OCR 时准备本地语言数据。
-    }
-    try {
-      await copyFile(ocrLanguageSource(code), target)
-    } catch (error) {
-      throw new Error('OCR language data could not be prepared.', {
-        cause: error,
-      })
-    }
+async function pdfHeaderValid(filePath: string) {
+  const handle = await open(filePath, 'r')
+  try {
+    const header = Buffer.alloc(1024)
+    const { bytesRead } = await handle.read(header, 0, header.length, 0)
+    return hasPdfHeader(header.subarray(0, bytesRead))
+  } finally {
+    await handle.close()
   }
-  return ocrLanguageDataDir
 }
 
-async function parsePdf(
-  bytes: Uint8Array,
-  options: {
-    extractAttachments: boolean
-    pageRange?: string
-  },
-) {
+async function parsePdf(filePath: string) {
   const { parseOffice } = await import('officeparser')
   const pdfWorkerSrc = officeParserPdfWorkerSrc()
-  return parseOffice(Buffer.from(bytes), {
+  return parseOffice(filePath, {
     fileType: 'pdf',
     ocr: false,
-    extractAttachments: options.extractAttachments,
+    extractAttachments: false,
     allowRemoteAssets: false,
     ignoreHeadersAndFooters: true,
     pdfParserConfig: {
-      ...(options.pageRange ? { pageRange: options.pageRange } : {}),
       spaceToleranceFactor: 0.6,
     },
     ...(pdfWorkerSrc ? { pdfWorkerSrc } : {}),
   })
 }
 
-export async function analyzePdf(
-  bytes: Uint8Array,
-  requestedPages?: number[],
-): Promise<PdfPlan> {
-  if (!hasPdfHeader(bytes)) {
-    throw new PdfOcrInputError('PDF 文件格式无效。')
-  }
+function pdfResourceUrl(name: string) {
+  return `${pathToFileURL(join(process.cwd(), 'node_modules', 'pdfjs-dist', name)).href}/`
+}
 
-  // 先读目录页数，再做逐页内容解析；此路径也运行在可终止的受限进程内。
+async function openPdfDocument(filePath: string) {
+  // 以 file:// URL 交给 pdfjs 的 Node 流实现，避免把 512MB 源文件整个复制进 data。
   const { getDocument, GlobalWorkerOptions } = await import(
     'pdfjs-dist/legacy/build/pdf.mjs'
   )
   const workerSource = officeParserPdfWorkerSrc()
   if (workerSource) GlobalWorkerOptions.workerSrc = workerSource
-  const documentTask = getDocument({
-    data: Uint8Array.from(bytes),
+  return getDocument({
+    url: pathToFileURL(filePath).href,
     useSystemFonts: false,
     stopAtErrors: true,
+    standardFontDataUrl: pdfResourceUrl('standard_fonts'),
+    cMapUrl: pdfResourceUrl('cmaps'),
+    cMapPacked: true,
   })
+}
+
+async function renderPdfThumbnail(document: PDFDocumentProxy) {
+  const page = await document.getPage(1)
+  try {
+    const base = page.getViewport({ scale: 1 })
+    const scale = Math.min(360 / base.width, 1.5)
+    const viewport = page.getViewport({ scale })
+    const { createCanvas } = await import('@napi-rs/canvas')
+    const canvas = createCanvas(
+      Math.max(1, Math.round(viewport.width)),
+      Math.max(1, Math.round(viewport.height)),
+    )
+    const context = canvas.getContext('2d')
+    await page.render({
+      canvas: null,
+      canvasContext: context as unknown as CanvasRenderingContext2D,
+      viewport,
+    }).promise
+    const jpeg = await canvas.encode('jpeg', 80)
+    return `data:image/jpeg;base64,${jpeg.toString('base64')}`
+  } finally {
+    page.cleanup()
+  }
+}
+
+async function renderPdfPageImage(page: PDFPageProxy) {
+  const base = page.getViewport({ scale: 1 })
+  const width = Math.max(1, base.width)
+  const height = Math.max(1, base.height)
+  // 长边控制在识别服务的高质量区间内，同时不越过像素上限。
+  const scale = Math.min(
+    attachmentLimits.pdfOcrPageImageDimension / Math.max(width, height),
+    Math.sqrt(attachmentLimits.imagePixels / (width * height)),
+    4,
+  )
+  const viewport = page.getViewport({ scale })
+  const { createCanvas } = await import('@napi-rs/canvas')
+  const canvas = createCanvas(
+    Math.max(1, Math.round(viewport.width)),
+    Math.max(1, Math.round(viewport.height)),
+  )
+  const context = canvas.getContext('2d')
+  await page.render({
+    canvas: null,
+    canvasContext: context as unknown as CanvasRenderingContext2D,
+    viewport,
+  }).promise
+
+  for (const quality of [85, 70, 55]) {
+    const jpeg = await canvas.encode('jpeg', quality)
+    if (jpeg.byteLength <= attachmentLimits.pdfOcrPageImageBytes) return jpeg
+  }
+  throw new PdfOcrInputError('PDF 页面图像过大，请精简后重试。')
+}
+
+export async function analyzePdf(
+  filePath: string,
+  requestedPages?: number[],
+): Promise<PdfPlan> {
+  if (!(await pdfHeaderValid(filePath))) {
+    throw new PdfOcrInputError('PDF 文件格式无效。')
+  }
+
+  // 先读目录页数，再做逐页内容解析；此路径也运行在可终止的受限进程内。
+  const documentTask = await openPdfDocument(filePath)
+  let thumbnail: string | undefined
   try {
     const document = await documentTask.promise
     if (document.numPages > attachmentLimits.pdfPages) {
       throw new PdfOcrInputError(
         `PDF 页数过多，最多支持 ${attachmentLimits.pdfPages} 页。`,
       )
+    }
+    try {
+      // 预览失败不影响文本与 OCR；卡片会退回文档占位。
+      thumbnail = await renderPdfThumbnail(document)
+    } catch {
+      thumbnail = undefined
     }
   } catch (error) {
     if (error instanceof PdfOcrInputError) throw error
@@ -533,7 +282,7 @@ export async function analyzePdf(
 
   let textAst: Awaited<ReturnType<typeof parsePdf>>
   try {
-    textAst = await parsePdf(bytes, { extractAttachments: false })
+    textAst = await parsePdf(filePath)
   } catch {
     throw new PdfOcrInputError('无法读取该 PDF，可能已加密或格式无效。')
   }
@@ -607,159 +356,54 @@ export async function analyzePdf(
   return {
     pageCount,
     pages: planPages,
-    requestedPages: requestedPages ?? [],
-    outsideRangePages,
-    ocrPageNumbers: ocrCandidates.map((page) => page.pageNumber),
     processablePageCount,
+    ...(thumbnail ? { thumbnail } : {}),
   }
 }
 
-export async function extractPdfPageImages(
-  bytes: Uint8Array,
+// 整页渲染为 JPEG：扫描页的版面、表格与印章都由识别服务整体理解，
+// 不再依赖抽取嵌入图片与本地预处理。
+export async function renderPdfPages(
+  filePath: string,
   pageNumbers: number[],
-) {
-  const images = new Map<number, Buffer[]>()
+): Promise<Map<number, Buffer>> {
+  const images = new Map<number, Buffer>()
   if (pageNumbers.length === 0) return images
 
-  let imageAst: Awaited<ReturnType<typeof parsePdf>>
+  const documentTask = await openPdfDocument(filePath)
   try {
-    imageAst = await parsePdf(bytes, {
-      extractAttachments: true,
-      pageRange: formatPageRanges(pageNumbers, ',', '-'),
-    })
-  } catch {
-    throw new PdfOcrInputError('无法读取 PDF 页面内容。')
-  }
-
-  const dataByName = new Map<string, string>()
-  for (const attachment of imageAst.attachments ?? []) {
-    if (attachment.name && typeof attachment.data === 'string') {
-      dataByName.set(attachment.name, attachment.data)
-    }
-  }
-  for (const page of pdfPageNodes(imageAst)) {
-    const pageNumber = page.metadata?.pageNumber ?? 0
-    const pageImages = selectPdfPageImages(page, dataByName)
-    if (pageImages.length > 0) images.set(pageNumber, pageImages)
-  }
-  return images
-}
-
-export class PdfOcrSession {
-  private worker: OcrWorker | null = null
-  private readonly langPath: string
-
-  private constructor(langPath: string) {
-    this.langPath = langPath
-  }
-
-  static async create() {
-    const langPath = await ensureOcrLanguageData()
-    const session = new PdfOcrSession(langPath)
-    await session.openWorker()
-    return session
-  }
-
-  private async openWorker() {
-    const { createWorker } = await import('tesseract.js')
-    const worker = (await createWorker('eng+chi_sim', undefined, {
-      langPath: this.langPath,
-      workerPath: ocrWorkerPath(),
-      cacheMethod: 'none',
-      gzip: true,
-    })) as unknown as OcrWorker
-    try {
-      await worker.setParameters({
-        preserve_interword_spaces: '1',
-        user_defined_dpi: '300',
-      })
-      this.worker = worker
-    } catch (error) {
-      await worker.terminate().catch(() => {})
-      throw error
-    }
-  }
-
-  async recognize(images: Buffer[]): Promise<PdfOcrPageResult> {
-    const worker = this.worker
-    if (!worker) throw new Error('OCR worker is not ready.')
-
-    const chunks: string[] = []
-    const confidences: number[] = []
-    for (const image of images) {
-      const prepared = await preparePdfPageImage(image)
-      const recognized = await withTimeout(
-        worker.recognize(
-          prepared,
-          { rotateAuto: true },
-          { text: true, blocks: true },
-        ),
-        pdfOcrPageTimeoutMs,
-      )
-      if (!recognized) throw new PdfOcrTimeoutError('OCR page timed out.')
-      const text = normalizeDocumentText(layoutOcrText(recognized.data))
-      if (text) {
-        chunks.push(text)
-        if (typeof recognized.data.confidence === 'number') {
-          confidences.push(recognized.data.confidence)
-        }
+    const document = await documentTask.promise
+    for (const pageNumber of pageNumbers) {
+      if (pageNumber > document.numPages) {
+        throw new PdfOcrInputError('OCR 页码超出 PDF 范围。')
+      }
+      const page = await document.getPage(pageNumber)
+      try {
+        images.set(pageNumber, await renderPdfPageImage(page))
+      } finally {
+        page.cleanup()
       }
     }
-
-    const text = normalizeDocumentText(chunks.join('\n\n'))
-    const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
-    const confidence =
-      totalLength > 0 && confidences.length === chunks.length
-        ? chunks.reduce(
-            (sum, chunk, chunkIndex) =>
-              sum + (confidences[chunkIndex] ?? 0) * chunk.length,
-            0,
-          ) / totalLength
-        : undefined
-    return {
-      text,
-      ...(confidence !== undefined ? { confidence } : {}),
-    }
-  }
-
-  async reset() {
-    await this.terminate()
-    await this.openWorker()
-  }
-
-  async terminate() {
-    const worker = this.worker
-    this.worker = null
-    if (worker) await worker.terminate().catch(() => {})
+    return images
+  } catch (error) {
+    if (error instanceof PdfOcrInputError) throw error
+    throw new PdfOcrInputError('无法读取 PDF 页面内容。')
+  } finally {
+    await documentTask.destroy()
   }
 }
 
 export function assemblePdfText(input: {
   plan: PdfPlan
   results: Map<number, PdfOcrPageResult>
-  failures: number[]
-  canceled?: boolean
-  completedPages?: number
 }) {
-  const pageResults: Array<{
-    pageNumber: number
-    text: string
-    source: 'text' | 'ocr'
-    confidence?: number
-  }> = []
-
+  const chunks: string[] = []
   for (const page of input.plan.pages) {
-    if (page.type === 'outside' || page.type === 'empty') continue
     if (page.type === 'text') {
-      if (page.text) {
-        pageResults.push({
-          pageNumber: page.pageNumber,
-          text: page.text,
-          source: 'text',
-        })
-      }
+      if (page.text) chunks.push(page.text)
       continue
     }
+    if (page.type !== 'ocr') continue
 
     const result = input.results.get(page.pageNumber)
     if (
@@ -767,118 +411,16 @@ export function assemblePdfText(input: {
       meaningfulCharacterCount(result.text) >
         meaningfulCharacterCount(page.text)
     ) {
-      pageResults.push({
-        pageNumber: page.pageNumber,
-        text: result.text,
-        source: 'ocr',
-        ...(result.confidence !== undefined
-          ? { confidence: result.confidence }
-          : {}),
-      })
+      chunks.push(result.text)
       continue
     }
-    if (page.text) {
-      pageResults.push({
-        pageNumber: page.pageNumber,
-        text: page.text,
-        source: 'text',
-      })
-    } else if (input.failures.includes(page.pageNumber)) {
-      pageResults.push({
-        pageNumber: page.pageNumber,
-        text: '[本页 OCR 未能识别出文本]',
-        source: 'text',
-      })
-    }
-  }
-
-  const ocrPages = pageResults.filter((page) => page.source === 'ocr')
-  const lowConfidencePages = ocrPages.filter(
-    (page) => (page.confidence ?? 100) < pdfOcrLowConfidence,
-  )
-  const failures = [...new Set(input.failures)]
-    .filter((pageNumber) => !input.results.has(pageNumber))
-    .sort((left, right) => left - right)
-  const requestedPages = [...new Set(input.plan.requestedPages)].sort(
-    (left, right) => left - right,
-  )
-  const outsideRangePages = [...new Set(input.plan.outsideRangePages)].sort(
-    (left, right) => left - right,
-  )
-
-  const headerParts: string[] = []
-  if (
-    ocrPages.length > 0 ||
-    failures.length > 0 ||
-    requestedPages.length > 0 ||
-    outsideRangePages.length > 0 ||
-    input.canceled
-  ) {
-    headerParts.push(`PDF 共 ${input.plan.pageCount} 页`)
-    if (requestedPages.length > 0) {
-      headerParts.push(`所选 OCR 页码 ${formatPageRanges(requestedPages)}`)
-    }
-    const textPages = pageResults
-      .filter((page) => page.source === 'text')
-      .map((page) => page.pageNumber)
-    if (textPages.length > 0) {
-      headerParts.push(`文本页 ${formatPageRanges(textPages)}`)
-    }
-    if (ocrPages.length > 0) {
-      headerParts.push(
-        `OCR 页 ${formatPageRanges(ocrPages.map((page) => page.pageNumber))}`,
-      )
-    }
-    if (lowConfidencePages.length > 0) {
-      headerParts.push(
-        `低置信度 OCR 页 ${formatLowConfidencePages(lowConfidencePages)}`,
-      )
-    }
-    if (failures.length > 0) {
-      headerParts.push(`第 ${formatPageRanges(failures)} 页 OCR 失败`)
-    }
-    if (outsideRangePages.length > 0) {
-      headerParts.push(
-        `第 ${formatPageRanges(outsideRangePages)} 页为扫描页，不在所选 OCR 页码内`,
-      )
-    }
-    if (
-      requestedPages.length > 0 &&
-      ocrPages.length === 0 &&
-      failures.length === 0 &&
-      !input.canceled
-    ) {
-      headerParts.push('所选页码没有需要 OCR 的页面')
-    }
-    if (input.canceled) {
-      headerParts.push(
-        `识别已取消（已完成 ${input.completedPages ?? 0}/${input.plan.processablePageCount} 页）`,
-      )
-    }
-  }
-
-  const chunks: string[] = []
-  if (headerParts.length > 0) chunks.push(`[${headerParts.join('；')}]`)
-  for (const page of pageResults) {
-    if (input.plan.pageCount > 1) {
-      const confidenceNote =
-        page.source === 'ocr' &&
-        page.confidence !== undefined &&
-        page.confidence < pdfOcrLowConfidence
-          ? `，置信度 ${Math.round(page.confidence)}%`
-          : ''
-      chunks.push(
-        `[第 ${page.pageNumber} 页${page.source === 'ocr' ? `｜OCR${confidenceNote}` : ''}]\n${page.text}`,
-      )
-    } else {
-      chunks.push(page.text)
-    }
+    if (page.text) chunks.push(page.text)
   }
   return normalizeDocumentText(chunks.join('\n\n'))
 }
 
-export function capPdfText(text: string, pageCount: number) {
+export function capPdfText(text: string) {
   return text.length > attachmentLimits.characters
-    ? `${truncateText(text, attachmentLimits.characters)}\n\n[PDF 共 ${pageCount} 页，内容已截断]`
+    ? `${truncateText(text, attachmentLimits.characters)}\n\n[内容过长，已截断]`
     : text
 }

@@ -16,6 +16,13 @@ export function rejectBrowserChatRequest(request: Request) {
 }
 
 export async function getChatSession(request: Request) {
-  const { auth } = await import('../auth/server')
-  return auth.api.getSession({ headers: request.headers })
+  const [{ auth }, { isSessionActive }] = await Promise.all([
+    import('../auth/server'),
+    import('../auth/account-access'),
+  ])
+  const session = await auth.api.getSession({ headers: request.headers })
+  if (!session) return null
+  return (await isSessionActive(session.user.id, session.session.id))
+    ? session
+    : null
 }

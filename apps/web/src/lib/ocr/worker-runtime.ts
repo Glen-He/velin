@@ -37,11 +37,7 @@ export async function startOcrWorker() {
                ocr_error = $3
            where id = $1 and ocr_generation = $2
              and status = 'processing' and message_id is null`,
-          [
-            attachmentId,
-            generation,
-            'PDF 识别失败，请稍后重试或重新选择页码。',
-          ],
+          [attachmentId, generation, '文件处理失败，请移除后重新添加。'],
         )
       }
     },
