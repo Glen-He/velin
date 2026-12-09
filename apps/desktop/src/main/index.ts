@@ -1,6 +1,20 @@
+import { organizationIpcChannels } from '@velin/contracts/organization'
+import { requestOrganization } from './knowledge/organization-client'
+import { workspaceIpcChannels } from '@velin/contracts/knowledge-workspace'
+import { knowledgeAssetIpcChannels } from '@velin/contracts/knowledge-asset'
+import {
+  readKnowledgeAsset,
+  saveKnowledgeAsset,
+  uploadKnowledgeAsset,
+} from './knowledge/asset-client'
+import { requestKnowledgeWorkspace } from './knowledge/workspace-client'
 import { handleIpc } from './ipc-handler'
+import { installLogStreamGuards } from './logging'
+import { isDevelopment } from './runtime'
 import { createAuthStateSync } from './auth/auth-state-sync'
 import { checkForUpdates } from './updates'
+import { mainWindowOptions } from './window-options'
+import { loadWindowState, watchWindowState } from './window-state'
 import {
   installRendererSecurity,
   isTrustedRendererUrl,
@@ -9,11 +23,10 @@ import { release as systemRelease } from 'node:os'
 import { isValidDisplayName } from '@velin/contracts/policy'
 import { errorMessage, UserFacingError } from '@velin/contracts/error-copy'
 import {
-  chatAttachmentCancelRequestSchema,
   chatAttachmentDeleteRequestSchema,
   chatAttachmentPickRequestSchema,
-  chatAttachmentReprocessRequestSchema,
   chatAttachmentStatusRequestSchema,
+  chatAttachmentUploadCancelSchema,
   chatAttachmentUploadRequestSchema,
   chatHistoryDeleteRequestSchema,
   chatPendingAttachmentsRequestSchema,
@@ -70,9 +83,9 @@ import {
 } from '@velin/contracts/auth-protocol'
 
 const currentDirectory = dirname(fileURLToPath(import.meta.url))
-const developmentUrl = app.isPackaged
-  ? undefined
-  : process.env.VITE_DEV_SERVER_URL
+const developmentUrl = isDevelopment
+  ? process.env.VITE_DEV_SERVER_URL
+  : undefined
 const developmentOrigin = developmentUrl
   ? new URL(developmentUrl).origin
   : undefined
@@ -89,9 +102,42 @@ const chatMemory = new ChatMemoryClient(onChatUnauthorized)
 const chatAttachments = new ChatAttachmentClient(onChatUnauthorized)
 
 let mainWindow: BrowserWindow | null = null
+let unsavedClosePending = false
+let appQuitting = false
 let pendingAppMenuAction: AppMenuAction | null = null
 
 app.setName('Velin')
+installLogStreamGuards()
+
+// 同一用户数据目录只允许一个应用实例；重复启动时把现有窗口带到前台，
+// 避免 Dock 出现第二个图标，也避免两个进程分别维护登录与编辑状态。
+const singleInstance = app.requestSingleInstanceLock()
+if (!singleInstance) app.quit()
+else
+  app.on('second-instance', () => {
+    if (!mainWindow) {
+      if (app.isReady()) createWindow()
+      return
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    app.focus({ steal: true })
+    mainWindow.show()
+    mainWindow.focus()
+  })
+
+// 检查与发送之间窗口可能刚好销毁；该竞态不能打断 Main 的其他生命周期处理。
+function sendWindowEvent(
+  contents: Electron.WebContents,
+  channel: string,
+  payload: unknown,
+) {
+  try {
+    if (contents.isDestroyed()) return
+    contents.send(channel, payload)
+  } catch {
+    // 窗口已关闭时丢弃事件；下一次窗口加载会重新读取所需状态。
+  }
+}
 
 function emitAppMenuAction(action: AppMenuAction) {
   const targetWindow = BrowserWindow.getFocusedWindow() ?? mainWindow
@@ -107,14 +153,12 @@ function emitAppMenuAction(action: AppMenuAction) {
     return
   }
 
-  if (!targetWindow.webContents.isDestroyed()) {
-    targetWindow.webContents.send(appMenuIpcChannels.action, action)
-  }
+  sendWindowEvent(targetWindow.webContents, appMenuIpcChannels.action, action)
 }
 
 const authStateSync = createAuthStateSync(getAuthenticatedUser, (state) => {
-  if (mainWindow && !mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send(authIpcChannels.stateChanged, state)
+  if (mainWindow) {
+    sendWindowEvent(mainWindow.webContents, authIpcChannels.stateChanged, state)
   }
 })
 const emitAuthState = authStateSync.emit
@@ -137,7 +181,7 @@ function registerAuthIpcHandlers() {
 
     const effectiveFlow: AuthFlow =
       flow === 'manual-code' ||
-      !app.isPackaged ||
+      isDevelopment ||
       !app.isDefaultProtocolClient('com.velin.desktop')
         ? 'manual-code'
         : 'browser'
@@ -347,9 +391,7 @@ function isTrustedRenderer(event: IpcMainEvent | IpcMainInvokeEvent) {
 }
 
 function emitChatEvent(sender: Electron.WebContents, event: ChatEvent) {
-  if (!sender.isDestroyed()) {
-    sender.send(chatIpcChannels.event, event)
-  }
+  sendWindowEvent(sender, chatIpcChannels.event, event)
 }
 
 function emitError(
@@ -471,6 +513,14 @@ function registerChatIpcHandlers() {
         BrowserWindow.getFocusedWindow() ?? mainWindow,
         parsed.data.accountId,
         parsed.data.conversationId,
+        (progress) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send(
+              chatIpcChannels.attachmentUploadProgress,
+              progress,
+            )
+          }
+        },
       )
     },
   )
@@ -497,8 +547,22 @@ function registerChatIpcHandlers() {
         throw new UserFacingError('附件请求格式无效。')
       }
 
-      if (!(payload.bytes instanceof Uint8Array)) {
+      const source =
+        typeof payload.filePath === 'string' && payload.filePath.length > 0
+          ? { filePath: payload.filePath }
+          : payload.bytes instanceof Uint8Array
+            ? { bytes: payload.bytes }
+            : null
+      if (!source) {
         throw new UserFacingError('附件数据无效。')
+      }
+      if (
+        typeof payload.uploadId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          payload.uploadId,
+        )
+      ) {
+        throw new UserFacingError('附件请求格式无效。')
       }
 
       const parsed = chatAttachmentUploadRequestSchema.safeParse({
@@ -517,34 +581,40 @@ function registerChatIpcHandlers() {
       }
 
       return chatAttachments.upload(
-        parsed.data.name,
-        parsed.data.mimeType,
-        payload.bytes,
         {
           accountId: parsed.data.accountId,
+          name: parsed.data.name,
+          mimeType: parsed.data.mimeType,
+          uploadId: payload.uploadId,
           pageRange: parsed.data.pageRange,
           conversationId: parsed.data.conversationId,
+          ...source,
+        },
+        (progress) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send(
+              chatIpcChannels.attachmentUploadProgress,
+              progress,
+            )
+          }
         },
       )
     },
   )
 
   handleIpc(
-    chatIpcChannels.reprocessAttachment,
+    chatIpcChannels.cancelAttachmentUpload,
     async (event, payload: unknown) => {
       if (!isTrustedRenderer(event)) {
         throw new UserFacingError('请求来源无效。')
       }
 
-      const parsed = chatAttachmentReprocessRequestSchema.safeParse(payload)
+      const parsed = chatAttachmentUploadCancelSchema.safeParse(payload)
       if (!parsed.success) {
         throw new UserFacingError('附件请求格式无效。')
       }
 
-      return chatAttachments.reprocess(
-        parsed.data.attachmentId,
-        parsed.data.pageRange,
-      )
+      chatAttachments.cancelUpload(parsed.data.uploadId)
     },
   )
 
@@ -560,21 +630,6 @@ function registerChatIpcHandlers() {
         throw new UserFacingError('附件请求格式无效。')
       }
       return chatAttachments.getStatus(parsed.data.attachmentId)
-    },
-  )
-
-  handleIpc(
-    chatIpcChannels.cancelAttachmentProcessing,
-    async (event, payload: unknown) => {
-      if (!isTrustedRenderer(event)) {
-        throw new UserFacingError('请求来源无效。')
-      }
-
-      const parsed = chatAttachmentCancelRequestSchema.safeParse(payload)
-      if (!parsed.success) {
-        throw new UserFacingError('附件请求格式无效。')
-      }
-      await chatAttachments.cancel(parsed.data.attachmentId)
     },
   )
 
@@ -668,8 +723,9 @@ function registerChatIpcHandlers() {
 }
 
 function emitFullScreenState() {
-  if (mainWindow && !mainWindow.webContents.isDestroyed()) {
-    mainWindow.webContents.send(
+  if (mainWindow) {
+    sendWindowEvent(
+      mainWindow.webContents,
       windowIpcChannels.fullScreenChanged,
       mainWindow.isFullScreen(),
     )
@@ -677,6 +733,22 @@ function emitFullScreenState() {
 }
 
 function registerWindowIpcHandlers() {
+  handleIpc(windowIpcChannels.discardAndClose, (event) => {
+    if (!isTrustedRenderer(event) || !unsavedClosePending || !mainWindow) return
+    unsavedClosePending = false
+    const shouldQuit = appQuitting
+    mainWindow.destroy()
+    if (shouldQuit) app.quit()
+  })
+  handleIpc(windowIpcChannels.cancelUnsavedClose, (event) => {
+    if (!isTrustedRenderer(event)) return
+    unsavedClosePending = false
+    appQuitting = false
+  })
+  handleIpc(windowIpcChannels.checkForUpdates, async (event) => {
+    if (!isTrustedRenderer(event)) return
+    await checkForUpdates()
+  })
   handleIpc(windowIpcChannels.getFullScreenState, (event) => {
     return isTrustedRenderer(event)
       ? (mainWindow?.isFullScreen() ?? false)
@@ -685,28 +757,81 @@ function registerWindowIpcHandlers() {
 }
 
 function createWindow() {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    return
+  }
+  const savedWindowState = loadWindowState()
   mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    minWidth: 900,
-    minHeight: 600,
-    title: '',
-    ...(process.platform === 'darwin'
-      ? {
-          titleBarStyle: 'hiddenInset' as const,
-          trafficLightPosition: { x: 14, y: 15 },
-          roundedCorners: true,
-        }
+    ...mainWindowOptions(join(currentDirectory, 'preload.cjs')),
+    width: savedWindowState.width,
+    height: savedWindowState.height,
+    ...(savedWindowState.x !== undefined && savedWindowState.y !== undefined
+      ? { x: savedWindowState.x, y: savedWindowState.y }
       : {}),
-    webPreferences: {
-      preload: join(currentDirectory, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+  })
+  if (savedWindowState.maximized) mainWindow.maximize()
+  watchWindowState(mainWindow)
+
+  // 原生编辑与文本选择右键菜单（输入区剪切/复制/粘贴/拼写纠错，正文复制）。
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    const hasSelection = params.selectionText.trim().length > 0
+    if (!params.isEditable && !hasSelection) return
+    const template: Electron.MenuItemConstructorOptions[] = []
+    if (params.isEditable && params.dictionarySuggestions.length > 0) {
+      for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
+        template.push({
+          label: suggestion,
+          click: () => mainWindow?.webContents.replaceMisspelling(suggestion),
+        })
+      }
+      template.push({ type: 'separator' })
+    }
+    if (params.isEditable) {
+      template.push(
+        { label: '撤销', role: 'undo', enabled: params.editFlags.canUndo },
+        { label: '重做', role: 'redo', enabled: params.editFlags.canRedo },
+        { type: 'separator' },
+        { label: '剪切', role: 'cut', enabled: params.editFlags.canCut },
+        { label: '复制', role: 'copy', enabled: params.editFlags.canCopy },
+        { label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste },
+        {
+          label: '粘贴为纯文本',
+          role: 'pasteAndMatchStyle',
+          enabled: params.editFlags.canPaste,
+        },
+        { type: 'separator' },
+        {
+          label: '全选',
+          role: 'selectAll',
+          enabled: params.editFlags.canSelectAll,
+        },
+      )
+    } else if (hasSelection) {
+      template.push(
+        { label: '复制', role: 'copy' },
+        { label: '全选', role: 'selectAll' },
+      )
+    }
+    if (template.length > 0) {
+      Menu.buildFromTemplate(template).popup({ window: mainWindow })
+    }
   })
 
+  mainWindow.webContents.on('will-prevent-unload', () => {
+    unsavedClosePending = true
+    if (mainWindow)
+      sendWindowEvent(
+        mainWindow.webContents,
+        windowIpcChannels.unsavedCloseRequested,
+        undefined,
+      )
+  })
   mainWindow.on('closed', () => {
+    unsavedClosePending = false
     chatRuntime.stopAll()
     mainWindow = null
   })
@@ -719,7 +844,7 @@ function createWindow() {
     if (pendingAppMenuAction && mainWindow) {
       const action = pendingAppMenuAction
       pendingAppMenuAction = null
-      mainWindow.webContents.send(appMenuIpcChannels.action, action)
+      sendWindowEvent(mainWindow.webContents, appMenuIpcChannels.action, action)
     }
   })
   mainWindow.on('page-title-updated', (event) => event.preventDefault())
@@ -737,6 +862,36 @@ function createWindow() {
   }
 }
 
+handleIpc(workspaceIpcChannels.execute, async (event, payload) => {
+  if (!isTrustedRenderer(event))
+    throw new UserFacingError('知识库请求来源无效。')
+  return requestKnowledgeWorkspace(payload, onChatUnauthorized)
+})
+
+handleIpc(knowledgeAssetIpcChannels.upload, async (event, payload) => {
+  if (!isTrustedRenderer(event))
+    throw new UserFacingError('页面附件请求来源无效。')
+  return uploadKnowledgeAsset(payload, onChatUnauthorized)
+})
+
+handleIpc(knowledgeAssetIpcChannels.read, async (event, payload) => {
+  if (!isTrustedRenderer(event))
+    throw new UserFacingError('页面附件请求来源无效。')
+  return readKnowledgeAsset(payload, onChatUnauthorized)
+})
+
+handleIpc(knowledgeAssetIpcChannels.save, async (event, payload) => {
+  if (!isTrustedRenderer(event))
+    throw new UserFacingError('页面附件请求来源无效。')
+  return saveKnowledgeAsset(payload, onChatUnauthorized, mainWindow)
+})
+
+handleIpc(organizationIpcChannels.execute, async (event, payload) => {
+  if (!isTrustedRenderer(event))
+    throw new UserFacingError('组织管理请求来源无效。')
+  return requestOrganization(payload, onChatUnauthorized)
+})
+
 registerChatIpcHandlers()
 registerWindowIpcHandlers()
 registerAuthIpcHandlers()
@@ -745,35 +900,40 @@ authClient.setupMain({
   getWindow: () => mainWindow,
   bridges: false,
   // 显式配置各能力；传入配置对象后，库不会自动启用省略的 scheme/csp。
-  scheme: app.isPackaged,
+  scheme: !isDevelopment,
   csp: false,
 })
 
-void app.whenReady().then(() => {
-  if (
-    app.isPackaged &&
-    process.platform === 'win32' &&
-    Number(systemRelease().split('.')[2] ?? 0) < 22000
-  ) {
-    dialog.showErrorBox(
-      '系统版本不受支持',
-      'Velin 需要 Windows 11 或更新版本。',
-    )
-    app.quit()
-    return
-  }
-  installApplicationMenu()
-  createWindow()
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
+if (singleInstance)
+  void app.whenReady().then(() => {
+    if (
+      !isDevelopment &&
+      process.platform === 'win32' &&
+      Number(systemRelease().split('.')[2] ?? 0) < 22000
+    ) {
+      dialog.showErrorBox(
+        '系统版本不受支持',
+        'Velin 需要 Windows 11 或更新版本。',
+      )
+      app.quit()
+      return
     }
+    installApplicationMenu()
+    createWindow()
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow()
+      }
+    })
   })
+
+app.on('before-quit', () => {
+  appQuitting = true
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' || appQuitting) {
     app.quit()
   }
 })

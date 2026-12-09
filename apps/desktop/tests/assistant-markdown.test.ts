@@ -84,6 +84,18 @@ test('untrusted content cannot inject script, credential links or remote image r
   assert.match(html, /图片：图片说明/)
 })
 
+test('Markdown and invalid formula fallback never produce native hover titles', () => {
+  for (const source of [
+    '<abbr title="完整解释">缩写</abbr>',
+    '[链接](https://example.test/ "链接说明")',
+    '$\\unknownVelinCommand{原始公式}$',
+  ]) {
+    const html = render(source)
+    assert.doesNotMatch(html, /\stitle\s*=|role="tooltip"/i)
+    assert.ok(html.length > 0)
+  }
+})
+
 test('incomplete and oversized diagrams retain readable source without server-side rendering', () => {
   const streaming = render('```mermaid\nflowchart LR\n  A -->', true)
   assert.match(streaming, /markdown-diagram/)

@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Brain, Pencil, Search, Trash2 } from 'lucide-react'
+import {
+  MemoryIcon as Brain,
+  EditIcon as Pencil,
+  SearchIcon as Search,
+  DeleteIcon as Trash2,
+} from '@velin/ui/icons/index.ts'
 import { ActionGroup, Button } from '@velin/ui/Button.tsx'
 import { ConfirmationDialog } from '@velin/ui/ConfirmationDialog.tsx'
 import { TruncatedText } from '@velin/ui/TruncatedText.tsx'
@@ -144,7 +149,8 @@ export function MemoryManagerDialog({
       focusKey={
         editor ? `memory-edit:${editor.entry?.id ?? 'new'}` : 'memory-list'
       }
-      onClose={editor ? () => setEditor(null) : deleting ? () => {} : onClose}
+      onClose={editor ? () => setEditor(null) : onClose}
+      closeDisabled={deleting !== null}
     >
       {editor ? (
         <MemoryEditor

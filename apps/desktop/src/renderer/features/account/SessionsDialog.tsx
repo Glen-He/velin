@@ -1,7 +1,13 @@
 import { ActionGroup, Button } from '@velin/ui/Button.tsx'
 import { TruncatedText } from '@velin/ui/TruncatedText.tsx'
-import { Laptop, LogOut, Smartphone, Tablet, Terminal } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import {
+  DeviceLaptopIcon as Laptop,
+  SignOutIcon as LogOut,
+  DevicePhoneIcon as Smartphone,
+  DeviceTabletIcon as Tablet,
+  DeviceTerminalIcon as Terminal,
+} from '@velin/ui/icons/index.ts'
+import type { IconComponent } from '@velin/ui/icons/index.ts'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DesktopSession } from '@velin/contracts/auth-protocol'
 import {
@@ -10,13 +16,14 @@ import {
   normalizeSessionClient,
 } from '@velin/contracts/session-client'
 import type { SessionClientIcon } from '@velin/contracts/session-client'
+import { compareSessionRecency } from '@velin/contracts/session-order'
 import { CardDialog } from '../../components/CardDialog'
 
 import { ConfirmationDialog } from '@velin/ui/ConfirmationDialog.tsx'
 
 import { createDesktopSessionList } from './session-list-store'
 
-const sessionClientIcons: Record<SessionClientIcon, LucideIcon> = {
+const sessionClientIcons: Record<SessionClientIcon, IconComponent> = {
   desktop: Laptop,
   phone: Smartphone,
   tablet: Tablet,
@@ -53,15 +60,8 @@ export function SessionsDialog({ onClose }: { onClose: () => void }) {
   const hasOtherSessions =
     sessions !== null && sessions.some((session) => !session.isCurrent)
 
-  // 当前设备固定置顶，其余按最近活跃排序。
   const sortedSessions = sessions
-    ? [...sessions].sort((a, b) => {
-        if (a.isCurrent !== b.isCurrent) {
-          return a.isCurrent ? -1 : 1
-        }
-
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-      })
+    ? [...sessions].sort(compareSessionRecency)
     : null
 
   return (

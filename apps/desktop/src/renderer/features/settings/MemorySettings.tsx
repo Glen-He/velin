@@ -6,7 +6,13 @@ import { PanelCard } from '@velin/ui/Panel.tsx'
 import { MemoryManagerDialog } from './MemoryManagerDialog'
 import { SettingsPanel, SettingsRow, Toggle } from './SettingsPrimitives'
 
-export function MemorySettings({ accountId }: { accountId: string | null }) {
+export function MemorySettings({
+  accountId,
+  isActive = true,
+}: {
+  accountId: string | null
+  isActive?: boolean
+}) {
   const [data, setData] = useState<MemoryState | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -28,9 +34,14 @@ export function MemorySettings({ accountId }: { accountId: string | null }) {
         setError(errorMessage(cause, '读取记忆失败，请重试。'))
     }
   }, [accountId])
-  // 读取 Main 的外部状态；清理时递增请求代次，拒绝卸载后的迟到响应。
+  // 仅在设置页处于激活态时监听窗口聚焦刷新，避免切回聊天/知识库后持续后台发 IPC。
   useEffect(() => {
     mounted.current = true
+    if (!isActive) {
+      return () => {
+        mounted.current = false
+      }
+    }
     // oxlint-disable-next-line react/set-state-in-effect
     void load()
     const focus = () => void load()
@@ -42,7 +53,7 @@ export function MemorySettings({ accountId }: { accountId: string | null }) {
       version.current++
       window.removeEventListener('focus', focus)
     }
-  }, [load])
+  }, [load, isActive])
   async function update(action: MemoryAction) {
     if (occupied.current) throw new Error('操作正在进行，请稍候。')
     occupied.current = true

@@ -1,11 +1,7 @@
+import { SegmentedControl } from '@velin/ui/SegmentedControl.tsx'
 import type { SettingsViewProps } from './types'
 import type { AppearanceMode } from '../preferences/types'
-import {
-  SettingsPanel,
-  SettingsGroup,
-  SettingsRow,
-  SegmentedControl,
-} from './SettingsPrimitives'
+import { SettingsPanel, SettingsGroup, SettingsRow } from './SettingsPrimitives'
 
 function AppearancePicker({
   onChange,

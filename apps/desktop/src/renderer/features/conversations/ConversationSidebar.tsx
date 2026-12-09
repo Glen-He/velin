@@ -1,3 +1,4 @@
+import { Button } from '@velin/ui/Button.tsx'
 import { TruncatedText } from '@velin/ui/TruncatedText.tsx'
 import {
   DndContext,
@@ -17,27 +18,30 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
-  LogIn,
-  LogOut,
-  Pencil,
-  Plus,
-  Search,
-  Settings,
-  Trash2,
-  X,
-} from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+  KnowledgeIcon as BookOpen,
+  LoadingIcon as LoaderCircle,
+  SignInIcon as LogIn,
+  SignOutIcon as LogOut,
+  MoreActionsIcon,
+  EditIcon as Pencil,
+  AddIcon as Plus,
+  SearchIcon as Search,
+  SettingsIcon as Settings,
+  DeleteIcon as Trash2,
+  CloseIcon as X,
+} from '@velin/ui/icons/index.ts'
+import { useRef, useState } from 'react'
 import type { CSSProperties, MouseEvent } from 'react'
 import type { Conversation } from '@velin/contracts/chat'
 import type { AuthUser } from '@velin/contracts/auth-protocol'
 import { UserAvatar } from '../account/UserAvatar'
-import { filterConversations } from './filter'
+import { ContextMenu } from '../../components/ContextMenu'
+import type { ContextAnchor } from '../../components/ContextMenu'
 
 type ConversationSidebarProps = {
   conversations: Conversation[]
   activeConversationId: string | null
+  streamingConversationIds?: readonly string[]
   authUser: AuthUser | null
   isHistoryLoading: boolean
   hasMore: boolean
@@ -45,6 +49,7 @@ type ConversationSidebarProps = {
   isOrderSaving: boolean
   onLoadMore: () => void
   onSearchQueryChange: (query: string) => void
+  searchQuery: string
   historyError: string | null
   orderError: string | null
   onRetryHistory: () => void
@@ -52,6 +57,8 @@ type ConversationSidebarProps = {
   onNewConversation: () => void
   onDeleteConversation: (conversationId: string) => void
   onRenameConversation: (conversationId: string) => void
+  onOpenKnowledge: () => void
+  knowledgeActive?: boolean
   onOpenSettings: () => void
   onSignIn: () => void
   onSignOut: () => void
@@ -63,50 +70,25 @@ type ConversationSidebarProps = {
   isActive: boolean
 }
 
-type ConversationContextMenu = {
-  conversationId: string
-  left: number
-  top: number
-}
-
-type AccountMenuPosition = {
-  left: number
-  top: number
-  width: number
-}
+type ConversationContextMenu = { conversationId: string; anchor: ContextAnchor }
 
 type SortableConversationItemProps = {
   conversation: Conversation
   isActive: boolean
+  isStreaming: boolean
   isDragDisabled: boolean
   onContextMenu: (
+    event: MouseEvent<HTMLButtonElement>,
+    conversationId: string,
+  ) => void
+  onOpenMenu: (
     event: MouseEvent<HTMLButtonElement>,
     conversationId: string,
   ) => void
   onSelect: (conversationId: string) => void
 }
 
-type MenuIconProps = {
-  icon: LucideIcon
-  size?: number
-  offsetY?: number
-}
-
 const sectionLabels = ['今天', '昨天', '更早'] as const
-
-function MenuIcon({ icon: Icon, size = 15, offsetY = 0 }: MenuIconProps) {
-  return (
-    <span className="context-menu-icon-slot" aria-hidden="true">
-      <Icon
-        className="context-menu-icon"
-        size={size}
-        style={
-          offsetY === 0 ? undefined : { transform: `translateY(${offsetY}px)` }
-        }
-      />
-    </span>
-  )
-}
 
 function getSectionLabel(timestamp: number) {
   const today = new Date()
@@ -129,8 +111,10 @@ function getSectionLabel(timestamp: number) {
 function SortableConversationItem({
   conversation,
   isActive,
+  isStreaming,
   isDragDisabled,
   onContextMenu,
+  onOpenMenu,
   onSelect,
 }: SortableConversationItemProps) {
   const {
@@ -166,6 +150,21 @@ function SortableConversationItem({
         <TruncatedText className="conversation-title">
           {conversation.title}
         </TruncatedText>
+        {isStreaming ? (
+          <LoaderCircle
+            className="conversation-streaming-spinner"
+            aria-label="正在生成回复"
+          />
+        ) : null}
+      </button>
+      <button
+        className="conversation-item-more"
+        type="button"
+        aria-label={`更多操作：${conversation.title}`}
+        aria-haspopup="menu"
+        onClick={(event) => onOpenMenu(event, conversation.id)}
+      >
+        <MoreActionsIcon aria-hidden="true" />
       </button>
     </div>
   )
@@ -174,6 +173,7 @@ function SortableConversationItem({
 function ConversationSidebar({
   conversations,
   activeConversationId,
+  streamingConversationIds = [],
   authUser,
   isHistoryLoading,
   hasMore,
@@ -181,6 +181,7 @@ function ConversationSidebar({
   isOrderSaving,
   onLoadMore,
   onSearchQueryChange,
+  searchQuery,
   historyError,
   orderError,
   onRetryHistory,
@@ -188,6 +189,8 @@ function ConversationSidebar({
   onNewConversation,
   onDeleteConversation,
   onRenameConversation,
+  onOpenKnowledge,
+  knowledgeActive = false,
   onOpenSettings,
   onSignIn,
   onSignOut,
@@ -197,23 +200,11 @@ function ConversationSidebar({
 }: ConversationSidebarProps) {
   const [contextMenu, setContextMenu] =
     useState<ConversationContextMenu | null>(null)
-  const [accountMenu, setAccountMenu] = useState<AccountMenuPosition | null>(
-    null,
-  )
+  const [accountMenu, setAccountMenu] = useState<ContextAnchor | null>(null)
   const [activeDragId, setActiveDragId] = useState<string | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const searchedQueryRef = useRef('')
-  useEffect(() => {
-    if (searchQuery === searchedQueryRef.current) return
-    const timer = window.setTimeout(() => {
-      searchedQueryRef.current = searchQuery
-      onSearchQueryChange(searchQuery)
-    }, 200)
-    return () => window.clearTimeout(timer)
-  }, [searchQuery, onSearchQueryChange])
   const accountButtonRef = useRef<HTMLButtonElement>(null)
   const isSearching = searchQuery.trim().length > 0
-  const visibleConversations = filterConversations(conversations, searchQuery)
+  const visibleConversations = conversations
   const accountName = authUser ? authUser.name.trim() || authUser.email : '登录'
   const accountIdentity = authUser
     ? `${accountName}（${authUser.email}）`
@@ -228,27 +219,8 @@ function ConversationSidebar({
     }),
   )
 
-  useEffect(() => {
-    const closeMenus = () => {
-      setContextMenu(null)
-      setAccountMenu(null)
-    }
-    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeMenus()
-      }
-    }
-
-    document.addEventListener('pointerdown', closeMenus)
-    document.addEventListener('keydown', handleKeyDown)
-    window.addEventListener('resize', closeMenus)
-
-    return () => {
-      document.removeEventListener('pointerdown', closeMenus)
-      document.removeEventListener('keydown', handleKeyDown)
-      window.removeEventListener('resize', closeMenus)
-    }
-  }, [])
+  if (!isActive && contextMenu) setContextMenu(null)
+  if (!isActive && accountMenu) setAccountMenu(null)
 
   const activeDragConversation = conversations.find(
     (conversation) => conversation.id === activeDragId,
@@ -264,8 +236,29 @@ function ConversationSidebar({
 
     setContextMenu({
       conversationId,
-      left: Math.min(event.clientX, window.innerWidth - 158),
-      top: Math.min(event.clientY, window.innerHeight - 34),
+      anchor: {
+        kind: 'pointer',
+        x: event.clientX,
+        y: event.clientY,
+        trigger: event.currentTarget,
+      },
+    })
+  }
+
+  function handleOpenMenu(
+    event: MouseEvent<HTMLButtonElement>,
+    conversationId: string,
+  ) {
+    event.preventDefault()
+    event.stopPropagation()
+    setAccountMenu(null)
+    setContextMenu({
+      conversationId,
+      anchor: {
+        kind: 'element',
+        trigger: event.currentTarget,
+        align: 'end',
+      },
     })
   }
 
@@ -288,13 +281,13 @@ function ConversationSidebar({
       return
     }
 
-    const bounds = accountButton.getBoundingClientRect()
-
     setContextMenu(null)
     setAccountMenu({
-      left: bounds.left,
-      top: bounds.top - 6,
-      width: bounds.width,
+      kind: 'element',
+      trigger: accountButton,
+      side: 'top',
+      align: 'start',
+      matchWidth: true,
     })
   }
 
@@ -302,6 +295,22 @@ function ConversationSidebar({
     setActiveDragId(null)
 
     if (isSearching || !event.over || event.active.id === event.over.id) {
+      return
+    }
+
+    const activeConversation = visibleConversations.find(
+      (conversation) => conversation.id === String(event.active.id),
+    )
+    const overConversation = visibleConversations.find(
+      (conversation) => conversation.id === String(event.over!.id),
+    )
+    // 日期分组依据 updatedAt 渲染，仅允许在同一日期分组内拖拽排序，避免跨组弹回错位。
+    if (
+      !activeConversation ||
+      !overConversation ||
+      getSectionLabel(activeConversation.updatedAt) !==
+        getSectionLabel(overConversation.updatedAt)
+    ) {
       return
     }
 
@@ -319,21 +328,31 @@ function ConversationSidebar({
           <Plus className="new-conversation-icon" aria-hidden="true" />
           <span>新建对话</span>
         </button>
+        <button
+          className={`new-conversation-button no-drag knowledge-entry ${knowledgeActive ? 'is-selected' : ''}`}
+          aria-current={knowledgeActive ? 'page' : undefined}
+          type="button"
+          onClick={onOpenKnowledge}
+        >
+          <BookOpen className="new-conversation-icon" aria-hidden="true" />
+          <span>知识库</span>
+        </button>
         <div className="conversation-search field-search">
           <Search className="conversation-search-icon" aria-hidden="true" />
           <input
             type="text"
             value={searchQuery}
-            placeholder="搜索对话"
-            aria-label="搜索对话"
-            onChange={(event) => setSearchQuery(event.currentTarget.value)}
+            placeholder="搜索标题或内容"
+            aria-label="搜索对话标题或内容"
+            maxLength={100}
+            onChange={(event) => onSearchQueryChange(event.currentTarget.value)}
           />
           {searchQuery ? (
             <button
               className="conversation-search-clear"
               type="button"
               aria-label="清除搜索"
-              onClick={() => setSearchQuery('')}
+              onClick={() => onSearchQueryChange('')}
             >
               <X aria-hidden="true" />
             </button>
@@ -348,84 +367,109 @@ function ConversationSidebar({
         onDragEnd={handleDragEnd}
         onDragStart={handleDragStart}
       >
-        <SortableContext
-          items={visibleConversations.map((conversation) => conversation.id)}
-          strategy={verticalListSortingStrategy}
+        <nav
+          className="conversation-list"
+          aria-label="对话列表"
+          aria-busy={isHistoryLoading}
         >
-          <nav
-            className="conversation-list"
-            aria-label="对话列表"
-            aria-busy={isHistoryLoading}
-          >
-            {historyError ? (
-              <div className="conversation-status is-error" role="alert">
-                <span>{historyError}</span>
-                <button
-                  className="conversation-retry"
-                  type="button"
-                  onClick={onRetryHistory}
-                >
-                  重新读取
-                </button>
-              </div>
-            ) : null}
-            {orderError ? (
-              <div className="conversation-status is-error" role="alert">
-                <span>{orderError}</span>
-                <button
-                  className="conversation-retry"
-                  type="button"
-                  onClick={onRetryOrder}
-                >
-                  重试
-                </button>
-              </div>
-            ) : null}
-            {isSearching &&
-            !isHistoryLoading &&
-            visibleConversations.length === 0 ? (
-              <p className="conversation-status">没有匹配的对话</p>
-            ) : null}
-            {sectionLabels.map((sectionLabel) => {
-              const sectionConversations = visibleConversations.filter(
-                (conversation) =>
-                  getSectionLabel(conversation.updatedAt) === sectionLabel,
-              )
+          {historyError && visibleConversations.length === 0 ? (
+            <div className="conversation-status is-error" role="alert">
+              <span>{historyError}</span>
+              <Button
+                variant="secondary"
+                sizeLabel="重新读取"
+                type="button"
+                onClick={onRetryHistory}
+              >
+                重新读取
+              </Button>
+            </div>
+          ) : null}
+          {orderError ? (
+            <div className="conversation-status is-error" role="alert">
+              <span>{orderError}</span>
+              <Button
+                variant="secondary"
+                sizeLabel="重新读取"
+                type="button"
+                onClick={onRetryOrder}
+              >
+                重试
+              </Button>
+            </div>
+          ) : null}
+          {isSearching &&
+          !isHistoryLoading &&
+          !historyError &&
+          visibleConversations.length === 0 ? (
+            <p className="conversation-status">没有匹配的对话</p>
+          ) : null}
+          {sectionLabels.map((sectionLabel) => {
+            const sectionConversations = visibleConversations.filter(
+              (conversation) =>
+                getSectionLabel(conversation.updatedAt) === sectionLabel,
+            )
 
-              if (sectionConversations.length === 0) {
-                return null
-              }
+            if (sectionConversations.length === 0) {
+              return null
+            }
 
-              return (
-                <section className="conversation-section" key={sectionLabel}>
-                  <h2>{sectionLabel}</h2>
+            return (
+              <section className="conversation-section" key={sectionLabel}>
+                <h2>{sectionLabel}</h2>
+                <SortableContext
+                  items={sectionConversations.map(
+                    (conversation) => conversation.id,
+                  )}
+                  strategy={verticalListSortingStrategy}
+                >
                   <div className="conversation-items">
                     {sectionConversations.map((conversation) => (
                       <SortableConversationItem
                         conversation={conversation}
                         isActive={conversation.id === activeConversationId}
+                        isStreaming={streamingConversationIds.includes(
+                          conversation.id,
+                        )}
                         isDragDisabled={isSearching || isOrderSaving}
                         key={conversation.id}
                         onContextMenu={handleContextMenu}
+                        onOpenMenu={handleOpenMenu}
                         onSelect={onSelectConversation}
                       />
                     ))}
                   </div>
-                </section>
-              )
-            })}
-            {hasMore ? (
-              <button
+                </SortableContext>
+              </section>
+            )
+          })}
+          {historyError && visibleConversations.length > 0 ? (
+            <div className="conversation-status is-error" role="alert">
+              <span>{historyError}</span>
+              <Button
+                variant="secondary"
+                sizeLabel="重新读取"
                 type="button"
-                className="conversation-retry"
+                onClick={onRetryHistory}
+              >
+                重试
+              </Button>
+            </div>
+          ) : null}
+          {hasMore ? (
+            <div className="conversation-load-more">
+              <Button
+                type="button"
+                variant="secondary"
+                stretch
                 disabled={isLoadingMore || isHistoryLoading}
-                onClick={onLoadMore}
+                onClick={historyError ? onRetryHistory : onLoadMore}
               >
                 {isLoadingMore ? '正在读取…' : '加载更多对话'}
-              </button>
-            ) : null}
-          </nav>
-        </SortableContext>
+              </Button>
+            </div>
+          ) : null}
+        </nav>
 
         <DragOverlay
           adjustScale={false}
@@ -456,105 +500,57 @@ function ConversationSidebar({
           onClick={toggleAccountMenu}
         >
           <UserAvatar user={authUser} />
-          <TruncatedText className="account-name" tooltip={accountIdentity}>
-            {accountName}
-          </TruncatedText>
+          <TruncatedText className="account-name">{accountName}</TruncatedText>
         </button>
       </div>
 
-      {isActive && contextMenu
-        ? createPortal(
-            <div
-              className="conversation-context-menu no-drag"
-              role="menu"
-              style={{ left: contextMenu.left, top: contextMenu.top }}
-              onPointerDown={(event) => event.stopPropagation()}
-            >
-              <button
-                className="context-menu-item"
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onRenameConversation(contextMenu.conversationId)
-                  setContextMenu(null)
-                }}
-              >
-                <MenuIcon icon={Pencil} size={14} />
-                重命名
-              </button>
-              <button
-                className="context-menu-item"
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onDeleteConversation(contextMenu.conversationId)
-                  setContextMenu(null)
-                }}
-              >
-                <MenuIcon icon={Trash2} />
-                删除对话
-              </button>
-            </div>,
-            document.body,
-          )
-        : null}
-
-      {isActive && accountMenu
-        ? createPortal(
-            <div
-              className="conversation-context-menu account-menu no-drag"
-              role="menu"
-              style={{
-                left: accountMenu.left,
-                top: accountMenu.top,
-                width: accountMenu.width,
-              }}
-              onPointerDown={(event) => event.stopPropagation()}
-            >
-              <button
-                className="context-menu-item"
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setAccountMenu(null)
-                  onOpenSettings()
-                }}
-              >
-                <MenuIcon icon={Settings} size={14} />
-                设置
-              </button>
-              {authUser ? (
-                <button
-                  className="context-menu-item"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setAccountMenu(null)
-                    accountButtonRef.current?.focus({ preventScroll: true })
-                    onSignOut()
-                  }}
-                >
-                  <MenuIcon icon={LogOut} size={14.5} />
-                  退出登录
-                </button>
-              ) : (
-                <button
-                  className="context-menu-item"
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setAccountMenu(null)
-                    onSignIn()
-                  }}
-                >
-                  <MenuIcon icon={LogIn} size={14.5} />
-                  登录
-                </button>
-              )}
-            </div>,
-            document.body,
-          )
-        : null}
+      {isActive && contextMenu ? (
+        <ContextMenu
+          label="对话操作"
+          anchor={contextMenu.anchor}
+          onClose={() => setContextMenu(null)}
+          actions={[
+            {
+              id: 'rename',
+              label: '重命名',
+              icon: Pencil,
+              run: () => onRenameConversation(contextMenu.conversationId),
+            },
+            {
+              id: 'delete',
+              label: '删除对话',
+              icon: Trash2,
+              tone: 'danger',
+              run: () => onDeleteConversation(contextMenu.conversationId),
+            },
+          ]}
+        />
+      ) : null}
+      {isActive && accountMenu ? (
+        <ContextMenu
+          label="账号菜单"
+          className="account-menu"
+          anchor={accountMenu}
+          onClose={() => setAccountMenu(null)}
+          actions={[
+            {
+              id: 'settings',
+              label: '设置',
+              icon: Settings,
+              run: onOpenSettings,
+            },
+            authUser
+              ? {
+                  id: 'signOut',
+                  label: '退出登录',
+                  icon: LogOut,
+                  tone: 'danger',
+                  run: onSignOut,
+                }
+              : { id: 'signIn', label: '登录', icon: LogIn, run: onSignIn },
+          ]}
+        />
+      ) : null}
     </aside>
   )
 }

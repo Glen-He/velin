@@ -51,7 +51,7 @@ export function RenameConversationDialog({
   }
 
   return (
-    <CardDialog title="重命名对话" onClose={onClose}>
+    <CardDialog title="重命名对话" onClose={onClose} focusFirstInput>
       <form
         className="conversation-rename-form"
         noValidate
@@ -65,7 +65,6 @@ export function RenameConversationDialog({
           type="text"
           autoComplete="off"
           spellCheck={false}
-          autoFocus
           maxLength={conversationTitleLimit * 2}
           aria-label="对话标题"
           aria-invalid={!isValid}

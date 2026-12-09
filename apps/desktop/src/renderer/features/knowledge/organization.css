@@ -1,0 +1,45 @@
+.organization-manager {
+  display: grid;
+  gap: var(--space-8);
+  padding-top: var(--space-8);
+  min-width: 0;
+}
+.organization-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  flex-wrap: wrap;
+}
+.organization-list {
+  min-height: 12rem;
+  max-height: 55vh;
+  overflow: auto;
+}
+.organization-options {
+  display: grid;
+  gap: var(--space-6);
+  min-width: 0;
+  max-height: 30vh;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.organization-options legend {
+  padding: 0 0 var(--space-6);
+  font-size: var(--type-body);
+}
+.organization-options .knowledge-checkbox {
+  min-width: 0;
+}
+/* 权限组编辑的两个列表读取前也保留稳定阅读区域，避免卡片先矮后高。 */
+.group-editor-options {
+  min-height: min(8rem, 30vh);
+}
+.knowledge-form .organization-grant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(7em, 10em);
+  align-items: center;
+  gap: var(--space-6);
+}

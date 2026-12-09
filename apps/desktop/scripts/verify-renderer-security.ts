@@ -25,6 +25,23 @@ try {
       minify: false,
       lib: {
         entry: fileURLToPath(
+          new URL('../src/preload/index.ts', import.meta.url),
+        ),
+        formats: ['cjs'],
+        fileName: () => 'preload.cjs',
+      },
+      rolldownOptions: { external: ['electron'] },
+    },
+  })
+  await build({
+    configFile: false,
+    logLevel: 'error',
+    build: {
+      outDir: directory,
+      emptyOutDir: false,
+      minify: false,
+      lib: {
+        entry: fileURLToPath(
           new URL('../tests/native/renderer-security.ts', import.meta.url),
         ),
         formats: ['es'],
@@ -56,6 +73,8 @@ try {
     navigation: true,
     reload: true,
     crash: true,
+    knowledgeBridge: true,
+    diagramHoverLabels: true,
   })
   process.stdout.write(
     'Electron permissions, navigation and renderer lifecycle verified.\n',

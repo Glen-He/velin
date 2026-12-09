@@ -1,21 +1,30 @@
+import { organizationIpcChannels } from '@velin/contracts/organization'
+import { workspaceIpcChannels } from '@velin/contracts/knowledge-workspace'
+import type { KnowledgeAssetKind } from '@velin/contracts/knowledge-asset'
+import {
+  knowledgeAssetIpcChannels,
+  knowledgeAssetSizeLimit,
+} from '@velin/contracts/knowledge-asset'
+import { attachmentLimits } from '@velin/contracts/attachments'
 import { invoke } from './invoke'
 import {
   memoryIpcChannels,
   type MemoryAction,
   type ConversationVersionRequest,
 } from '@velin/contracts/memory'
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   appMenuIpcChannels,
   type AppMenuAction,
 } from '@velin/contracts/app-menu-protocol'
 import {
   chatIpcChannels,
-  type ChatAttachmentCancelRequest,
   type ChatAttachmentDeleteRequest,
   type ChatAttachmentPickRequest,
-  type ChatAttachmentReprocessRequest,
   type ChatAttachmentStatusRequest,
+  type ChatAttachmentUploadCancelRequest,
+  type ChatAttachmentUploadIpcRequest,
+  type ChatAttachmentUploadProgress,
   type ChatAttachmentUploadRequest,
   type ChatEvent,
   type ChatHistoryDeleteRequest,
@@ -46,7 +55,66 @@ import type {
   AuthStateListener,
 } from '@velin/contracts/velin-api'
 
+const assetExtensions: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+}
+
+function assetFileName(file: File) {
+  if (file.name.includes('.')) return file.name
+  const extension = assetExtensions[file.type]
+  return `${file.name || 'attachment'}${extension ? `.${extension}` : ''}`
+}
+
 const velinApi: VelinApi = {
+  organization: {
+    execute: (accountId, command) =>
+      invoke(organizationIpcChannels.execute, { accountId, command }),
+  },
+  knowledge: {
+    execute: (accountId, command) =>
+      invoke(workspaceIpcChannels.execute, { accountId, command }),
+    async uploadAsset(
+      accountId: string,
+      input: {
+        baseId: string
+        documentId: string
+        kind: KnowledgeAssetKind
+        file: File
+      },
+    ) {
+      const payload = {
+        accountId,
+        baseId: input.baseId,
+        documentId: input.documentId,
+        kind: input.kind,
+        name: assetFileName(input.file),
+      }
+      const filePath = webUtils.getPathForFile(input.file)
+      if (filePath)
+        return invoke(knowledgeAssetIpcChannels.upload, {
+          ...payload,
+          filePath,
+        })
+      const limit = knowledgeAssetSizeLimit(input.kind)
+      if (input.file.size <= 0 || input.file.size > limit) {
+        throw new Error(
+          input.kind === 'image'
+            ? '图片不能超过 5 MB。'
+            : '文件不能超过 50 MB。',
+        )
+      }
+      const bytes = new Uint8Array(await input.file.arrayBuffer())
+      return invoke(knowledgeAssetIpcChannels.upload, { ...payload, bytes })
+    },
+    readAsset: (accountId: string, assetId: string) =>
+      invoke(knowledgeAssetIpcChannels.read, { accountId, assetId }),
+    saveAsset: (accountId: string, assetId: string, name: string) =>
+      invoke(knowledgeAssetIpcChannels.save, { accountId, assetId, name }),
+  },
   memory: {
     read: () => invoke(memoryIpcChannels.read),
     update: (action: MemoryAction) => invoke(memoryIpcChannels.update, action),
@@ -144,17 +212,45 @@ const velinApi: VelinApi = {
     listPendingAttachments(request: ChatPendingAttachmentsRequest) {
       return invoke(chatIpcChannels.listPendingAttachments, request)
     },
-    uploadAttachment(request: ChatAttachmentUploadRequest) {
-      return invoke(chatIpcChannels.uploadAttachment, request)
+    async uploadAttachment(request: ChatAttachmentUploadRequest) {
+      const { file, ...metadata } = request
+      // 路径由 webUtils 从用户实际选择的 File 解析，Renderer 既不持有路径也不读取整份文件。
+      const filePath = webUtils.getPathForFile(file)
+      if (filePath) {
+        const payload: ChatAttachmentUploadIpcRequest = {
+          ...metadata,
+          filePath,
+        }
+        return invoke(chatIpcChannels.uploadAttachment, payload)
+      }
+      // 剪贴板图片或自动转附件文本没有文件系统路径；先校验大小上限再读入内存。
+      if (file.size <= 0 || file.size > attachmentLimits.imageBytes) {
+        throw new Error('剪贴板或临时附件大小超出 5 MB 限制。')
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      const payload: ChatAttachmentUploadIpcRequest = { ...metadata, bytes }
+      return invoke(chatIpcChannels.uploadAttachment, payload)
     },
-    reprocessAttachment(request: ChatAttachmentReprocessRequest) {
-      return invoke(chatIpcChannels.reprocessAttachment, request)
+    cancelAttachmentUpload(request: ChatAttachmentUploadCancelRequest) {
+      return invoke(chatIpcChannels.cancelAttachmentUpload, request)
+    },
+    subscribeAttachmentUploadProgress(
+      listener: (progress: ChatAttachmentUploadProgress) => void,
+    ) {
+      const handle = (
+        _event: Electron.IpcRendererEvent,
+        progress: ChatAttachmentUploadProgress,
+      ) => listener(progress)
+      ipcRenderer.on(chatIpcChannels.attachmentUploadProgress, handle)
+      return () => {
+        ipcRenderer.removeListener(
+          chatIpcChannels.attachmentUploadProgress,
+          handle,
+        )
+      }
     },
     getAttachmentStatus(request: ChatAttachmentStatusRequest) {
       return invoke(chatIpcChannels.attachmentStatus, request)
-    },
-    cancelAttachmentProcessing(request: ChatAttachmentCancelRequest) {
-      return invoke(chatIpcChannels.cancelAttachmentProcessing, request)
     },
     deleteAttachment(request: ChatAttachmentDeleteRequest) {
       return invoke(chatIpcChannels.deleteAttachment, request)
@@ -191,6 +287,23 @@ const velinApi: VelinApi = {
     },
   },
   window: {
+    platform:
+      process.platform === 'darwin' || process.platform === 'win32'
+        ? process.platform
+        : 'linux',
+    subscribeUnsavedCloseRequest(listener) {
+      const handle = () => listener()
+      ipcRenderer.on(windowIpcChannels.unsavedCloseRequested, handle)
+      return () => {
+        ipcRenderer.removeListener(
+          windowIpcChannels.unsavedCloseRequested,
+          handle,
+        )
+      }
+    },
+    discardAndClose: () => invoke(windowIpcChannels.discardAndClose),
+    cancelUnsavedClose: () => invoke(windowIpcChannels.cancelUnsavedClose),
+    checkForUpdates: () => invoke(windowIpcChannels.checkForUpdates),
     getFullScreenState() {
       return invoke(windowIpcChannels.getFullScreenState)
     },

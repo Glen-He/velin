@@ -20,10 +20,6 @@ import { credentialScope, serviceUrl } from '../auth/auth-client'
 
 const requestTimeoutMs = 15_000
 
-function readError(value: unknown, fallback: string) {
-  return errorMessage(value, fallback)
-}
-
 export class ChatHistoryClient {
   private readonly onUnauthorized: () => void
 
@@ -74,7 +70,7 @@ export class ChatHistoryClient {
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => null)
       throw new UserFacingError(
-        readError(body, '读取对话列表失败，请稍后重试。'),
+        errorMessage(body, '读取对话列表失败，请稍后重试。'),
       )
     }
 
@@ -101,7 +97,9 @@ export class ChatHistoryClient {
 
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => null)
-      throw new UserFacingError(readError(body, '读取对话失败，请稍后重试。'))
+      throw new UserFacingError(
+        errorMessage(body, '读取对话失败，请稍后重试。'),
+      )
     }
 
     const parsed = chatHistoryPageResponseSchema.safeParse(
@@ -131,7 +129,7 @@ export class ChatHistoryClient {
     if (!isRecord(body)) {
       throw new UserFacingError('删除对话失败，请稍后重试。')
     }
-    throw new UserFacingError(readError(body, '删除对话失败，请稍后重试。'))
+    throw new UserFacingError(errorMessage(body, '删除对话失败，请稍后重试。'))
   }
 
   async renameConversation(request: ChatRenameRequest): Promise<string> {
@@ -149,7 +147,9 @@ export class ChatHistoryClient {
       if (response.status === 404) {
         throw new UserFacingError('该对话不存在或已被删除。')
       }
-      throw new UserFacingError(readError(body, '重命名对话失败，请稍后重试。'))
+      throw new UserFacingError(
+        errorMessage(body, '重命名对话失败，请稍后重试。'),
+      )
     }
 
     const parsed = chatRenameResponseSchema.safeParse(
@@ -177,6 +177,8 @@ export class ChatHistoryClient {
     if (response.status === 409) {
       throw new UserFacingError('对话列表已变化，请重新读取后再排序。')
     }
-    throw new UserFacingError(readError(body, '保存对话排序失败，请稍后重试。'))
+    throw new UserFacingError(
+      errorMessage(body, '保存对话排序失败，请稍后重试。'),
+    )
   }
 }

@@ -1,3 +1,4 @@
+import '@velin/ui/menu.css'
 import { useComposerLayout } from './useComposerLayout'
 import {
   attachmentLimits,
@@ -10,26 +11,33 @@ import type {
   ReasoningEffortId,
 } from '@velin/contracts/chat'
 import { chatLimits } from '@velin/contracts/policy'
+import type { ChatAttachmentUploadProgress } from '@velin/contracts/chat-protocol'
 import { errorMessage } from '@velin/contracts/error-copy'
 import {
-  ArrowUp,
-  FileText,
-  Image as ImageIcon,
-  LoaderCircle,
-  Plus,
-  Square,
-} from 'lucide-react'
+  SendIcon as ArrowUp,
+  CloseIcon as Close,
+  DocumentIcon as FileText,
+  ImageAttachmentIcon as ImageIcon,
+  KnowledgeIcon,
+  LoadingIcon as LoaderCircle,
+  AddIcon as Plus,
+  StopGenerationIcon as Square,
+} from '@velin/ui/icons/index.ts'
 import { useEffect, useRef, useState } from 'react'
+import { UploadAttachmentCard } from './AttachmentCards'
 import { AttachmentChips } from './AttachmentChips'
-import { AttachmentOcrDialog } from './AttachmentOcrDialog'
 import { ChatOptions } from './ChatOptions'
+import {
+  KnowledgePickerDialog,
+  type ReferencedKnowledgePage,
+} from './KnowledgePickerDialog'
 import {
   chatDraftStorageKey,
   readChatDraft,
   storeChatDraft,
 } from './draft-storage'
 import { chatKeyAction } from './keyboard-policy'
-import { uploadFiles } from './upload-files'
+import { normalizeUploadFileName, uploadFiles } from './upload-files'
 import type {
   ClipboardEvent as ReactClipboardEvent,
   DragEvent as ReactDragEvent,
@@ -42,12 +50,18 @@ type ComposerProps = {
   conversationId?: string
   isStreaming: boolean
   isReadOnly?: boolean
+  // 账号其他会话生成中：允许继续输入草稿，但禁止发送。
+  isAccountBusy?: boolean
   sendOnEnter: boolean
   chatModel: ChatModelId
   reasoningEffort: ReasoningEffortId
   onChatModelChange: (model: ChatModelId) => void
   onReasoningEffortChange: (effort: ReasoningEffortId) => void
-  onSend: (content: string, attachments: MessageAttachment[]) => boolean
+  onSend: (
+    content: string,
+    attachments: MessageAttachment[],
+    knowledgeDocumentIds: string[],
+  ) => boolean
   onStop: () => void
 }
 
@@ -60,6 +74,7 @@ function Composer({
   conversationId,
   isStreaming,
   isReadOnly = false,
+  isAccountBusy = false,
   sendOnEnter,
   chatModel,
   reasoningEffort,
@@ -72,29 +87,37 @@ function Composer({
   const lifecycleRef = useRef<AbortController | null>(null)
   const attachmentActionRef = useRef(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const menuTriggerRef = useRef<HTMLButtonElement>(null)
+  const menuListRef = useRef<HTMLDivElement>(null)
+  const dragDepthRef = useRef(0)
   const draftKey = chatDraftStorageKey(accountId, conversationId)
   const [value, setValue] = useState(() => readChatDraft(draftKey))
   const { textareaRef, rowRef } = useComposerLayout(value)
   const valueRef = useRef(value)
   const removedAttachmentIdsRef = useRef(new Set<string>())
   const removingIdsRef = useRef(new Set<string>())
+  const canceledUploadIdsRef = useRef(new Set<string>())
   const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(new Set())
   const [attachments, setAttachments] = useState<MessageAttachment[]>([])
-  const [ocrDialogAttachment, setOcrDialogAttachment] =
-    useState<MessageAttachment | null>(null)
   const [attachmentError, setAttachmentError] = useState<string | null>(null)
   const [pollError, setPollError] = useState<string | null>(null)
-  const [cancelingIds, setCancelingIds] = useState<ReadonlySet<string>>(
-    new Set(),
-  )
   const [isPicking, setIsPicking] = useState(false)
-  const [isReprocessing, setIsReprocessing] = useState(false)
   const [pendingUploads, setPendingUploads] = useState(0)
   const [pendingImages, setPendingImages] = useState(0)
+  const [uploadProgress, setUploadProgress] = useState<
+    (ChatAttachmentUploadProgress & { accountId: string; isImage: boolean })[]
+  >([])
   const [isDragging, setIsDragging] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [knowledgePickerOpen, setKnowledgePickerOpen] = useState(false)
+  const [referencedPages, setReferencedPages] = useState<
+    ReferencedKnowledgePage[]
+  >([])
   const supportsImages = findChatModel(chatModel).supportsImages
   const isAddingAttachments = isPicking || pendingUploads > 0
+  const visibleUploads = uploadProgress.filter(
+    (item) => item.accountId === accountId,
+  )
   const imageCount = attachments.filter(
     (attachment) => attachment.kind === 'image',
   ).length
@@ -110,12 +133,13 @@ function Composer({
     .filter((attachment) => attachment.status === 'processing')
     .map((attachment) => attachment.id)
     .join(',')
+  const hasSendableContent = value.trim().length > 0 || attachments.length > 0
   const canSend =
     !isReadOnly &&
+    !isAccountBusy &&
     removingIds.size === 0 &&
-    value.trim().length > 0 &&
+    hasSendableContent &&
     !isAddingAttachments &&
-    !isReprocessing &&
     !hasUnsupportedImages &&
     attachments.every((attachment) => attachment.status === 'ready')
 
@@ -154,7 +178,7 @@ function Composer({
           (attachment) => attachment.status === 'failed',
         )
         if (failed) {
-          setAttachmentError(failed.ocrError ?? 'PDF 识别失败，请重试。')
+          setAttachmentError(failed.ocrError ?? '文件处理失败，请重试。')
         }
       })
       .catch((error: unknown) => {
@@ -164,6 +188,28 @@ function Composer({
       active = false
     }
   }, [accountId, conversationId])
+
+  useEffect(() => {
+    if (!accountId) return
+    return window.velin.chat.subscribeAttachmentUploadProgress((progress) => {
+      setUploadProgress((current) => {
+        // 账号切换后旧上传会被 Main 中止；旧账号的进度不再显示，也不参与新账号状态。
+        const owned = current.filter((item) => item.accountId === accountId)
+        const entry = {
+          ...progress,
+          accountId,
+          isImage: isImageAttachmentName(progress.name),
+        }
+        const index = owned.findIndex(
+          (item) => item.uploadId === progress.uploadId,
+        )
+        if (index === -1) return [...owned, entry]
+        const next = [...owned]
+        next[index] = entry
+        return next
+      })
+    })
+  }, [accountId])
 
   useEffect(() => {
     if (!processingKey) return
@@ -181,7 +227,7 @@ function Composer({
 
       setPollError(
         results.some((result) => result.status === 'rejected')
-          ? '暂时无法刷新 PDF 识别进度，将自动重试。'
+          ? '暂时无法刷新附件状态，将自动重试。'
           : null,
       )
       const updates = results.flatMap((result) =>
@@ -195,19 +241,11 @@ function Composer({
               attachment,
           ),
         )
-        // 取消请求成功只表示已受理，确认终态后才能解除取消中的状态。
-        setCancelingIds((current) => {
-          const next = new Set(current)
-          for (const attachment of updates) {
-            if (attachment.status !== 'processing') next.delete(attachment.id)
-          }
-          return next.size === current.size ? current : next
-        })
         const failed = updates.find(
           (attachment) => attachment.status === 'failed',
         )
         if (failed) {
-          setAttachmentError(failed.ocrError ?? 'PDF 识别失败，请重试。')
+          setAttachmentError(failed.ocrError ?? '文件处理失败，请重试。')
         }
       }
       timer = window.setTimeout(() => void poll(), 1000)
@@ -222,17 +260,44 @@ function Composer({
   useEffect(() => {
     if (!menuOpen) return
 
+    const items = () => [
+      ...(menuListRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitem"]:not(:disabled)',
+      ) ?? []),
+    ]
+    items()[0]?.focus()
+
     const closeOnOutsidePointer = (event: PointerEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false)
     }
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false)
+    const handleMenuKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMenuOpen(false)
+        menuTriggerRef.current?.focus()
+        return
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+      const enabled = items()
+      if (enabled.length === 0) return
+      event.preventDefault()
+      const current = enabled.indexOf(
+        document.activeElement as HTMLButtonElement,
+      )
+      const delta = event.key === 'ArrowDown' ? 1 : -1
+      const next =
+        current === -1
+          ? delta > 0
+            ? 0
+            : enabled.length - 1
+          : (current + delta + enabled.length) % enabled.length
+      enabled[next]?.focus()
     }
     document.addEventListener('pointerdown', closeOnOutsidePointer)
-    document.addEventListener('keydown', closeOnEscape)
+    document.addEventListener('keydown', handleMenuKeyDown)
     return () => {
       document.removeEventListener('pointerdown', closeOnOutsidePointer)
-      document.removeEventListener('keydown', closeOnEscape)
+      document.removeEventListener('keydown', handleMenuKeyDown)
     }
   }, [menuOpen])
 
@@ -295,6 +360,7 @@ function Composer({
       if (!signal.aborted) {
         attachmentActionRef.current = false
         setIsPicking(false)
+        setUploadProgress([])
       }
     }
   }
@@ -318,11 +384,14 @@ function Composer({
     let fileSlots =
       attachmentLimits.maxFiles - attachments.length - pendingUploads
     let imageSlots = attachmentLimits.maxImages - imageCount - pendingImages
-    const selected: { file: File; isImage: boolean }[] = []
+    const selected: { file: File; isImage: boolean; uploadId: string }[] = []
     let unsupportedImage = false
 
     for (const file of files) {
-      const isImage = isImageAttachmentName(file.name)
+      const normalizedName = normalizeUploadFileName(file)
+      const isImage =
+        isImageAttachmentName(normalizedName) ||
+        (file.type.startsWith('image/') && !file.name.includes('.'))
       if (isImage) {
         if (!supportsImages) {
           unsupportedImage = true
@@ -331,11 +400,11 @@ function Composer({
         if (imageSlots <= 0 || fileSlots <= 0) continue
         imageSlots -= 1
         fileSlots -= 1
-        selected.push({ file, isImage: true })
+        selected.push({ file, isImage: true, uploadId: crypto.randomUUID() })
       } else {
         if (fileSlots <= 0) continue
         fileSlots -= 1
-        selected.push({ file, isImage: false })
+        selected.push({ file, isImage: false, uploadId: crypto.randomUUID() })
       }
     }
 
@@ -355,13 +424,33 @@ function Composer({
     setPendingImages(
       (count) => count + selected.filter((item) => item.isImage).length,
     )
+    setUploadProgress((current) => [
+      ...current,
+      ...selected.map(({ file, isImage, uploadId }) => ({
+        uploadId,
+        accountId,
+        isImage,
+        name: file.name,
+        transferred: 0,
+        total: file.size,
+      })),
+    ])
     try {
       await uploadFiles(selected, {
         accountId,
         signal,
         conversationId,
         upload: window.velin.chat.uploadAttachment,
-        onUploaded: (attachment) => {
+        isCanceled: (uploadId) => canceledUploadIdsRef.current.has(uploadId),
+        onUploaded: (attachment, uploadId) => {
+          // 取消与完成竞态：服务端已经生成附件时补一次删除，不能留下用户已取消的文件。
+          if (canceledUploadIdsRef.current.has(uploadId)) {
+            canceledUploadIdsRef.current.delete(uploadId)
+            void window.velin.chat
+              .deleteAttachment({ attachmentId: attachment.id })
+              .catch(() => {})
+            return
+          }
           setAttachments((current) =>
             current.length >= attachmentLimits.maxFiles
               ? current
@@ -369,13 +458,29 @@ function Composer({
           )
         },
         onError: (error) => setAttachmentError(attachmentErrorMessage(error)),
-        onSettled: (isImage) => {
+        onSettled: ({ isImage, uploadId }) => {
+          canceledUploadIdsRef.current.delete(uploadId)
           setPendingUploads((count) => Math.max(0, count - 1))
           if (isImage) setPendingImages((count) => Math.max(0, count - 1))
+          setUploadProgress((current) =>
+            current.filter((item) => item.uploadId !== uploadId),
+          )
         },
       })
     } finally {
       if (!signal.aborted) attachmentActionRef.current = false
+    }
+  }
+
+  async function cancelUpload(uploadId: string) {
+    canceledUploadIdsRef.current.add(uploadId)
+    setUploadProgress((current) =>
+      current.filter((item) => item.uploadId !== uploadId),
+    )
+    try {
+      await window.velin.chat.cancelAttachmentUpload({ uploadId })
+    } catch {
+      // 上传可能已经完成或连接已关闭；完成回调会清理迟到附件。
     }
   }
 
@@ -398,11 +503,6 @@ function Composer({
       setAttachments((current) =>
         current.filter((attachment) => attachment.id !== attachmentId),
       )
-      setCancelingIds((current) => {
-        const next = new Set(current)
-        next.delete(attachmentId)
-        return next
-      })
       if (
         !attachments.some(
           (attachment) =>
@@ -422,21 +522,6 @@ function Composer({
     }
   }
 
-  async function cancelProcessing(attachmentId: string) {
-    if (cancelingIds.has(attachmentId)) return
-    setCancelingIds((current) => new Set(current).add(attachmentId))
-    try {
-      await window.velin.chat.cancelAttachmentProcessing({ attachmentId })
-    } catch (error) {
-      setAttachmentError(attachmentErrorMessage(error))
-      setCancelingIds((current) => {
-        const next = new Set(current)
-        next.delete(attachmentId)
-        return next
-      })
-    }
-  }
-
   function submit() {
     if (
       isStreaming ||
@@ -448,13 +533,22 @@ function Composer({
     }
 
     setMenuOpen(false)
-    if (!onSend(value, attachments)) return
+    const outgoingContent =
+      value.trim().length > 0 ? value : '请结合附件内容进行分析与说明。'
+    if (
+      !onSend(
+        outgoingContent,
+        attachments,
+        referencedPages.map((page) => page.id),
+      )
+    )
+      return
     valueRef.current = ''
     setValue('')
     storeChatDraft(draftKey, '')
     removedAttachmentIdsRef.current.clear()
     setAttachments([])
-    setCancelingIds(new Set())
+    setReferencedPages([])
     setAttachmentError(null)
     setPollError(null)
   }
@@ -481,14 +575,28 @@ function Composer({
     submit()
   }
 
+  function handleDragEnter(event: ReactDragEvent<HTMLFormElement>) {
+    if (isStreaming || isReadOnly) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setIsDragging(true)
+  }
+
   function handleDragOver(event: ReactDragEvent<HTMLFormElement>) {
     if (isStreaming || isReadOnly) return
     event.preventDefault()
     setIsDragging(true)
   }
 
+  function handleDragLeave(event: ReactDragEvent<HTMLFormElement>) {
+    event.preventDefault()
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) setIsDragging(false)
+  }
+
   function handleDrop(event: ReactDragEvent<HTMLFormElement>) {
     event.preventDefault()
+    dragDepthRef.current = 0
     setIsDragging(false)
     if (isStreaming || isReadOnly) return
     void addFiles([...event.dataTransfer.files])
@@ -496,9 +604,42 @@ function Composer({
 
   function handlePaste(event: ReactClipboardEvent<HTMLTextAreaElement>) {
     const files = [...event.clipboardData.files]
-    if (files.length === 0) return
+    const plainText = event.clipboardData.getData('text/plain')
+    // 从 Excel / WPS / Word 复制内容时，剪贴板常同时带文本和位图截图；优先保留结构化文本，避免强塞图片。
+    const hasOnlyImages =
+      files.length > 0 &&
+      files.every(
+        (file) =>
+          file.type.startsWith('image/') ||
+          isImageAttachmentName(normalizeUploadFileName(file)),
+      )
+    if (files.length > 0 && !(plainText.trim().length > 0 && hasOnlyImages)) {
+      event.preventDefault()
+      void addFiles(files)
+      return
+    }
+    if (!plainText) return
+    const input = event.currentTarget
+    const selectionLength = Math.max(
+      0,
+      (input.selectionEnd ?? value.length) -
+        (input.selectionStart ?? value.length),
+    )
+    const nextLength = value.length - selectionLength + plainText.length
+    if (nextLength <= chatLimits.messageCharacters) return
+    // 超长粘贴文本不再静默截断，直接转为 UTF-8 文本附件上传，保留完整内容。
     event.preventDefault()
-    void addFiles(files)
+    if (!accountId) {
+      setAttachmentError(
+        `粘贴内容超过 ${chatLimits.messageCharacters} 字上限，请登录后以文本附件发送。`,
+      )
+      return
+    }
+    const timestamp = new Date().toISOString().slice(11, 19).replace(/:/g, '-')
+    const textFile = new File([plainText], `粘贴文本-${timestamp}.txt`, {
+      type: 'text/plain',
+    })
+    void addFiles([textFile])
   }
 
   return (
@@ -506,27 +647,71 @@ function Composer({
       <form
         className={`composer${isDragging ? ' is-drop-target' : ''}`}
         onSubmit={handleSubmit}
+        onDragEnter={handleDragEnter}
         onDragOver={handleDragOver}
-        onDragLeave={() => setIsDragging(false)}
+        onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
-        {attachments.length > 0 || visibleAttachmentError || pollError ? (
+        {attachments.length > 0 ||
+        visibleUploads.length > 0 ||
+        referencedPages.length > 0 ||
+        visibleAttachmentError ||
+        pollError ? (
           <div className="composer-attachments">
+            {referencedPages.length > 0 ? (
+              <div
+                className="composer-knowledge-refs"
+                aria-label="已关联的知识库页面"
+              >
+                {referencedPages.map((page) => (
+                  <span className="knowledge-ref-chip" key={page.id}>
+                    <KnowledgeIcon
+                      className="knowledge-ref-chip-icon"
+                      aria-hidden="true"
+                    />
+                    <span className="knowledge-ref-chip-label">
+                      {page.title}
+                    </span>
+                    <button
+                      type="button"
+                      className="knowledge-ref-chip-remove"
+                      aria-label={`取消关联 ${page.title}`}
+                      disabled={isStreaming || isReadOnly}
+                      onClick={() =>
+                        setReferencedPages((current) =>
+                          current.filter((item) => item.id !== page.id),
+                        )
+                      }
+                    >
+                      <Close aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {visibleUploads.length > 0 ? (
+              <div
+                className="attachment-chips"
+                aria-label="正在上传附件"
+                aria-busy="true"
+              >
+                {visibleUploads.map((upload) => (
+                  <UploadAttachmentCard
+                    key={upload.uploadId}
+                    name={upload.name}
+                    sizeBytes={upload.total}
+                    transferred={upload.transferred}
+                    isImage={upload.isImage}
+                    onCancel={() => void cancelUpload(upload.uploadId)}
+                  />
+                ))}
+              </div>
+            ) : null}
             <AttachmentChips
               attachments={attachments}
               onRemove={(attachmentId) => void removeAttachment(attachmentId)}
               removingIds={removingIds}
-              onConfigureOcr={setOcrDialogAttachment}
-              onCancelOcr={(attachmentId) =>
-                void cancelProcessing(attachmentId)
-              }
-              cancelingIds={cancelingIds}
-              ocrDisabled={
-                isStreaming ||
-                isReadOnly ||
-                isAddingAttachments ||
-                isReprocessing
-              }
+              disabled={isStreaming || isReadOnly || isAddingAttachments}
             />
             {visibleAttachmentError ? (
               <p className="composer-attachment-error" role="alert">
@@ -564,6 +749,7 @@ function Composer({
           />
           <div className="composer-attachment" ref={menuRef}>
             <button
+              ref={menuTriggerRef}
               className="composer-attachment-button"
               type="button"
               aria-label={isAddingAttachments ? '正在添加附件' : '添加附件'}
@@ -572,7 +758,7 @@ function Composer({
               aria-expanded={menuOpen}
               disabled={isStreaming || isReadOnly || isAddingAttachments}
               onClick={() => {
-                if (remainingSlots <= 0) {
+                if (!accountId && remainingSlots <= 0) {
                   setAttachmentError(
                     `一条消息最多添加 ${attachmentLimits.maxFiles} 个文件。`,
                   )
@@ -594,9 +780,13 @@ function Composer({
               )}
             </button>
             {menuOpen ? (
-              <div className="composer-attachment-menu" role="menu">
+              <div
+                ref={menuListRef}
+                className="composer-attachment-menu menu-surface"
+                role="menu"
+              >
                 <button
-                  className="composer-attachment-menu-item"
+                  className="composer-attachment-menu-item menu-item"
                   type="button"
                   role="menuitem"
                   disabled={isAddingAttachments || remainingSlots <= 0}
@@ -610,7 +800,7 @@ function Composer({
                 </button>
                 {supportsImages ? (
                   <button
-                    className="composer-attachment-menu-item"
+                    className="composer-attachment-menu-item menu-item"
                     type="button"
                     role="menuitem"
                     disabled={isAddingAttachments || remainingImages <= 0}
@@ -621,6 +811,24 @@ function Composer({
                       aria-hidden="true"
                     />
                     <span>添加图片</span>
+                  </button>
+                ) : null}
+                {accountId ? (
+                  <button
+                    className="composer-attachment-menu-item menu-item"
+                    type="button"
+                    role="menuitem"
+                    disabled={isStreaming || isReadOnly}
+                    onClick={() => {
+                      setMenuOpen(false)
+                      setKnowledgePickerOpen(true)
+                    }}
+                  >
+                    <KnowledgeIcon
+                      className="composer-attachment-menu-icon"
+                      aria-hidden="true"
+                    />
+                    <span>关联知识库</span>
                   </button>
                 ) : null}
               </div>
@@ -635,6 +843,11 @@ function Composer({
             }}
             onReasoningEffortChange={onReasoningEffortChange}
           />
+          {value.length >= chatLimits.messageCharacters - 1500 ? (
+            <span className="composer-char-count" aria-live="polite">
+              {value.length}/{chatLimits.messageCharacters}
+            </span>
+          ) : null}
           {isStreaming ? (
             <button
               className="send-button stop-button"
@@ -656,33 +869,21 @@ function Composer({
           )}
         </div>
       </form>
-      {ocrDialogAttachment ? (
-        <AttachmentOcrDialog
-          attachment={ocrDialogAttachment}
-          onClose={() => setOcrDialogAttachment(null)}
-          onApply={async (pageRange) => {
-            if (isReprocessing) return '正在提交识别请求，请稍候。'
-            setIsReprocessing(true)
-            try {
-              const updated = await window.velin.chat.reprocessAttachment({
-                attachmentId: ocrDialogAttachment.id,
-                pageRange,
-              })
-              setAttachments((current) =>
-                current.map((attachment) =>
-                  attachment.id === ocrDialogAttachment.id
-                    ? updated
-                    : attachment,
-                ),
-              )
-              setAttachmentError(null)
-              return null
-            } catch (error) {
-              return attachmentErrorMessage(error)
-            } finally {
-              setIsReprocessing(false)
-            }
-          }}
+      {knowledgePickerOpen && accountId ? (
+        <KnowledgePickerDialog
+          accountId={accountId}
+          selectedIds={referencedPages.map((page) => page.id)}
+          onToggle={(page) =>
+            setReferencedPages((current) =>
+              current.some((item) => item.id === page.id)
+                ? current.filter((item) => item.id !== page.id)
+                : current.length >= 3
+                  ? current
+                  : [...current, page],
+            )
+          }
+          onClear={() => setReferencedPages([])}
+          onClose={() => setKnowledgePickerOpen(false)}
         />
       ) : null}
     </div>

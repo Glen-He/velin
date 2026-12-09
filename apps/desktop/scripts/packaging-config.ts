@@ -57,6 +57,7 @@ export function createPackagingConfiguration(
       '!**/*.map',
     ],
     extraResources: [
+      { from: 'licenses/MILKDOWN.txt', to: 'licenses/milkdown.txt' },
       {
         from: '../../packages/ui/fonts/LICENSE.txt',
         to: 'licenses/han-sans.txt',

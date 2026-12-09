@@ -1,11 +1,12 @@
-import { app, dialog } from 'electron'
+import { dialog } from 'electron'
 import electronUpdater from 'electron-updater'
+import { isDevelopment } from './runtime'
 
 let pending = false
 
 export async function checkForUpdates() {
   if (pending) return
-  if (!app.isPackaged) {
+  if (isDevelopment) {
     await dialog.showMessageBox({
       message: '开发版本不提供更新',
       detail: '正式安装版本会从随包配置的 HTTPS 更新源检查更新。',

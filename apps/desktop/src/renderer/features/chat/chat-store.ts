@@ -32,6 +32,8 @@ export type ChatSendOptions = {
   model: ChatModelId
   reasoningEffort: ReasoningEffortId
   attachments?: MessageAttachment[]
+  knowledgeDocumentIds?: string[]
+  systemInstruction?: string
 }
 const defaultSendOptions: ChatSendOptions = {
   model: defaultChatModel,
@@ -92,6 +94,22 @@ export function applyChatEvent(
   event: ChatEvent,
   now: number,
 ): ChatState {
+  // 慢标题在终态之后单独到达；请求已经释放，不能再用请求表拦截。
+  if (event.type === 'conversation-title') {
+    const conversation = state.conversations.find(
+      (item) => item.id === event.conversationId,
+    )
+    if (!conversation || conversation.title === event.title) return state
+    return {
+      ...state,
+      conversationRevision: state.conversationRevision + 1,
+      conversations: state.conversations.map((item) =>
+        item.id === event.conversationId
+          ? { ...item, title: event.title }
+          : item,
+      ),
+    }
+  }
   const request = state.requests[event.conversationId]
   if (!request || request.requestId !== event.requestId) return state
   if (event.type === 'context-ready') {
@@ -121,12 +139,7 @@ export function applyChatEvent(
     if (request.messageId) return state // 重复开始事件不能追加第二条回复。
     return {
       ...state,
-      conversationRevision:
-        state.conversationRevision +
-        (state.conversations.find((item) => item.id === event.conversationId)
-          ?.isPersisted
-          ? 0
-          : 1),
+      // 列表只在终止事件后刷新；开始事件已经在本地标记持久化，避免每次发送读取两遍列表。
       requests: {
         ...state.requests,
         [event.conversationId]: { ...request, messageId: event.messageId },
@@ -223,6 +236,8 @@ export function applyChatEvent(
   return {
     ...state,
     requests,
+    conversationRevision:
+      state.conversationRevision + (request.messageId ? 1 : 0),
     errors:
       event.type === 'error'
         ? { ...state.errors, [event.conversationId]: event.message }
@@ -289,6 +304,12 @@ export function createChatStore(
       model: options.model,
       reasoningEffort: options.reasoningEffort,
       attachmentIds,
+      ...(options.knowledgeDocumentIds?.length
+        ? { knowledgeDocumentIds: options.knowledgeDocumentIds }
+        : {}),
+      ...(options.systemInstruction?.trim()
+        ? { systemInstruction: options.systemInstruction.trim() }
+        : {}),
     }
     const errors = { ...state.errors }
     delete errors[conversation.id]
@@ -651,7 +672,8 @@ export function createChatStore(
         (item) => item.id === state.activeConversationId,
       )
       if (active && historyState(active.id).status !== 'loaded') return false
-      if (active && state.requests[active.id]) return false
+      // 服务端按账号只允许一个生成请求；本地不能只在当前会话检查。
+      if (Object.keys(state.requests).length > 0) return false
       const message: Message = {
         id: crypto.randomUUID(),
         role: 'user',
@@ -686,7 +708,7 @@ export function createChatStore(
       if (
         !content.trim() ||
         content.length > chatLimits.messageCharacters ||
-        state.requests[conversationId] ||
+        Object.keys(state.requests).length > 0 ||
         historyState(conversationId).status !== 'loaded'
       )
         return false
@@ -727,7 +749,7 @@ export function createChatStore(
       options: ChatSendOptions = defaultSendOptions,
     ) {
       if (
-        state.requests[conversationId] ||
+        Object.keys(state.requests).length > 0 ||
         historyState(conversationId).status !== 'loaded'
       ) {
         return false

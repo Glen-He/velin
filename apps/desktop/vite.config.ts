@@ -2,9 +2,16 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import electron from 'vite-plugin-electron/simple'
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { serviceOrigin } from '@velin/contracts/service-url'
 
 const electronOutput = '**/dist-electron/**'
+// 关于页展示的版本与应用打包使用的 package.json 一致，避免发布时遗漏手写文案。
+const appVersion = (
+  JSON.parse(
+    readFileSync(new URL('./package.json', import.meta.url), 'utf8'),
+  ) as { version: string }
+).version
 
 // 某些基于 Electron 的 IDE 终端会注入此变量；否则插件会把 Electron 解析为 Node。
 delete process.env.ELECTRON_RUN_AS_NODE
@@ -17,6 +24,9 @@ export default defineConfig(({ command }) => {
     command === 'serve' ? randomBytes(16).toString('base64') : undefined
 
   return {
+    define: {
+      __VELIN_APP_VERSION__: JSON.stringify(appVersion),
+    },
     html: { cspNonce: developmentNonce },
     server: {
       port: 5173,

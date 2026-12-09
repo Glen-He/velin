@@ -1,4 +1,9 @@
-import { ArrowRight, ChevronLeft, KeyRound, LoaderCircle } from 'lucide-react'
+import {
+  ContinueIcon as ArrowRight,
+  BackIcon as ChevronLeft,
+  CredentialIcon as KeyRound,
+  LoadingIcon as LoaderCircle,
+} from '@velin/ui/icons/index.ts'
 import { useRef, useState } from 'react'
 import { Button } from '@velin/ui/Button.tsx'
 import type { FormEvent } from 'react'

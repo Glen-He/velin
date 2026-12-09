@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -9,9 +10,9 @@ import { errorMessage } from '@velin/contracts/error-copy'
 import type { AuthUser } from '@velin/contracts/auth-protocol'
 import type { ChatOrderRequest } from '@velin/contracts/chat-protocol'
 import type { createChatStore } from './chat-store'
+import { createConversationListStore } from '../conversations/conversation-list-store'
 
 type ChatStore = ReturnType<typeof createChatStore>
-type ListStatus = 'idle' | 'loading' | 'loaded' | 'error'
 
 function readHistoryError(error: unknown, fallback: string) {
   return errorMessage(error, fallback)
@@ -22,14 +23,20 @@ export function useChatHistory(
   store: ChatStore,
   activeConversationId: string | null,
 ) {
-  const [listStatus, setListStatus] = useState<ListStatus>('idle')
-  const [listError, setListError] = useState<string | null>(null)
-  const [listPage, setListPage] = useState<{
-    search: string
-    ids: string[]
-    nextCursor: string | null
-    loadingMore: boolean
-  }>({ search: '', ids: [], nextCursor: null, loadingMore: false })
+  const listStore = useMemo(
+    () =>
+      createConversationListStore({
+        fetchPage: (request) => window.velin.chat.listConversations(request),
+        onPage: (page, append) =>
+          store.hydrateConversations(page.conversations, append),
+      }),
+    [store],
+  )
+  const listPage = useSyncExternalStore(
+    listStore.subscribe,
+    listStore.getSnapshot,
+    listStore.getServerSnapshot,
+  )
   const [loadingEarlierFor, setLoadingEarlierFor] = useState<string | null>(
     null,
   )
@@ -43,8 +50,6 @@ export function useChatHistory(
   const [pendingMove, setPendingMove] = useState<ChatOrderRequest | null>(null)
   const orderBusyRef = useRef(false)
   const authUserIdRef = useRef<string | null>(authUser?.id ?? null)
-  const listVersionRef = useRef(0)
-  const listSearchRef = useRef('')
   const orderVersionRef = useRef(0)
   const orderQueueRef = useRef(Promise.resolve())
   const scopeVersionRef = useRef(0)
@@ -72,86 +77,26 @@ export function useChatHistory(
     setEarlierError(null)
     return () => {
       scopeVersionRef.current += 1
-      listVersionRef.current += 1
       orderVersionRef.current += 1
     }
   }, [authUser?.id])
 
-  const loadList = useCallback(
-    async (userId: string | null, search = '', before?: string) => {
-      const version = ++listVersionRef.current
-      listSearchRef.current = search
-      if (!userId) {
-        setListStatus('idle')
-        setListError(null)
-        setListPage({
-          search: '',
-          ids: [],
-          nextCursor: null,
-          loadingMore: false,
-        })
-        return
-      }
-
-      if (before) setListPage((current) => ({ ...current, loadingMore: true }))
-      else {
-        setListStatus('loading')
-        setListPage({ search, ids: [], nextCursor: null, loadingMore: false })
-      }
-      setListError(null)
-      try {
-        const page = await window.velin.chat.listConversations({
-          ...(search ? { search } : {}),
-          ...(before ? { before } : {}),
-        })
-        if (
-          listVersionRef.current !== version ||
-          authUserIdRef.current !== userId
-        ) {
-          return
-        }
-        store.hydrateConversations(
-          page.conversations,
-          Boolean(before) || Boolean(search),
-        )
-        setListPage((current) => ({
-          search,
-          ids: [
-            ...new Set([
-              ...(before ? current.ids : []),
-              ...page.conversations.map((item) => item.id),
-            ]),
-          ],
-          nextCursor: page.nextCursor,
-          loadingMore: false,
-        }))
-        setListStatus('loaded')
-      } catch (error) {
-        if (
-          listVersionRef.current !== version ||
-          authUserIdRef.current !== userId
-        ) {
-          return
-        }
-        setListStatus('error')
-        setListPage((current) => ({ ...current, loadingMore: false }))
-        setListError(readHistoryError(error, '读取对话列表失败，请稍后重试。'))
-      }
-    },
-    [store],
-  )
-
   useEffect(() => {
-    // 列表来自 Main 的外部读取，进入 loading 后必须由请求结果结束。
-    // oxlint-disable-next-line react/set-state-in-effect
-    void loadList(authUser?.id ?? null)
-  }, [authUser?.id, loadList])
-
-  useEffect(() => {
-    if (snapshot.conversationRevision > 0 && authUserIdRef.current) {
-      void loadList(authUserIdRef.current, listSearchRef.current)
+    listStore.setAccount(authUser?.id ?? null)
+    const refresh = () => listStore.reload()
+    window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh)
+      listStore.setAccount(null)
     }
-  }, [snapshot.conversationRevision, loadList])
+  }, [authUser?.id, listStore])
+
+  useEffect(() => {
+    if (snapshot.conversationRevision > 0 && authUserIdRef.current)
+      listStore.reload()
+  }, [snapshot.conversationRevision, listStore])
 
   const loadConversation = useCallback(
     async (conversationId: string) => {
@@ -299,27 +244,6 @@ export function useChatHistory(
     if (conversationId) void loadConversation(conversationId)
   }, [loadConversation, store])
 
-  const retryList = useCallback(() => {
-    void loadList(authUserIdRef.current, listPage.search)
-  }, [loadList, listPage.search])
-
-  const searchList = useCallback(
-    (search: string) => {
-      void loadList(authUserIdRef.current, search.trim().slice(0, 100))
-    },
-    [loadList],
-  )
-
-  const loadMoreConversations = useCallback(() => {
-    if (
-      listStatus === 'loading' ||
-      listPage.loadingMore ||
-      !listPage.nextCursor
-    )
-      return
-    void loadList(authUserIdRef.current, listPage.search, listPage.nextCursor)
-  }, [listPage, listStatus, loadList])
-
   const persistOrder = useCallback(
     async (move: ChatOrderRequest, fallback: string[], version: number) => {
       const userId = authUserIdRef.current
@@ -354,13 +278,13 @@ export function useChatHistory(
         if (message.includes('列表已变化')) {
           setPendingOrder(null)
           setOrderFallback(null)
-          void loadList(userId)
+          listStore.reload()
         }
       } finally {
         if (scopeVersionRef.current === scope) orderBusyRef.current = false
       }
     },
-    [loadList, store],
+    [listStore, store],
   )
 
   const queueOrder = useCallback(
@@ -441,10 +365,10 @@ export function useChatHistory(
       if (scopeVersionRef.current === scope) {
         store.rename(conversationId, saved)
         // 写入成功后使更早的列表读取失效，再读取当前搜索，防止旧标题回写。
-        void loadList(authUserIdRef.current, listSearchRef.current)
+        listStore.reload()
       }
     },
-    [store, loadList],
+    [store, listStore],
   )
 
   const deleteConversation = useCallback(
@@ -458,10 +382,10 @@ export function useChatHistory(
       }
       if (scopeVersionRef.current === scope) {
         store.remove(conversationId)
-        void loadList(authUserIdRef.current, listSearchRef.current)
+        listStore.reload()
       }
     },
-    [store, loadList],
+    [store, listStore],
   )
 
   return {
@@ -489,11 +413,12 @@ export function useChatHistory(
         throw new Error(message)
       }
     },
-    listStatus,
-    listError,
-    retryList,
-    searchList,
-    loadMoreConversations,
+    listStatus: listPage.status,
+    listError: listPage.error,
+    searchQuery: listPage.query,
+    retryList: listStore.retry,
+    searchList: listStore.setSearch,
+    loadMoreConversations: listStore.loadMore,
     hasMoreConversations: listPage.nextCursor !== null,
     isLoadingMoreConversations: listPage.loadingMore,
     isOrderSaving: pendingOrder !== null && orderError === null,

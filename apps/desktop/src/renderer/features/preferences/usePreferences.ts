@@ -6,6 +6,7 @@ import {
   findChatModel,
   normalizeReasoningEffort,
 } from '@velin/contracts/chat'
+import { truncateText } from '@velin/contracts/policy'
 import type { ChatModelId, ReasoningEffortId } from '@velin/contracts/chat'
 import type { AppearanceMode, InterfaceFontScale } from './types'
 import {
@@ -13,6 +14,7 @@ import {
   readStoredBoolean,
   readStoredChoice,
   readStoredChoiceValue,
+  readStoredString,
   reasoningEffortStorageKey,
   storePreference,
 } from './storage'
@@ -34,6 +36,9 @@ export function usePreferences() {
   )
   const [sendOnEnter, setSendOnEnter] = useState(() =>
     readStoredBoolean(preferenceStorageKeys.sendOnEnter, true),
+  )
+  const [systemInstruction, setSystemInstruction] = useState(() =>
+    readStoredString(preferenceStorageKeys.systemInstruction, 1500),
   )
   const [edgeRevealEnabled, setEdgeRevealEnabled] = useState(() =>
     readStoredBoolean(preferenceStorageKeys.edgeRevealEnabled, true),
@@ -81,7 +86,6 @@ export function usePreferences() {
     } else {
       root.dataset.theme = appearanceMode
     }
-    storePreference(preferenceStorageKeys.appearanceMode, appearanceMode)
 
     return () => {
       delete root.dataset.theme
@@ -91,16 +95,31 @@ export function usePreferences() {
   useLayoutEffect(() => {
     const root = document.documentElement
     root.dataset.fontScale = fontScale
-    storePreference(preferenceStorageKeys.fontScale, fontScale)
 
     return () => {
       delete root.dataset.fontScale
     }
   }, [fontScale])
 
+  // 持久化不参与绘制，放在普通 Effect，避免在 layout 阶段阻塞首帧。
+  useEffect(() => {
+    storePreference(preferenceStorageKeys.appearanceMode, appearanceMode)
+  }, [appearanceMode])
+
+  useEffect(() => {
+    storePreference(preferenceStorageKeys.fontScale, fontScale)
+  }, [fontScale])
+
   useEffect(() => {
     storePreference(preferenceStorageKeys.sendOnEnter, sendOnEnter)
   }, [sendOnEnter])
+
+  useEffect(() => {
+    storePreference(
+      preferenceStorageKeys.systemInstruction,
+      truncateText(systemInstruction.replaceAll('\u0000', ''), 1500),
+    )
+  }, [systemInstruction])
 
   useEffect(() => {
     storePreference(preferenceStorageKeys.edgeRevealEnabled, edgeRevealEnabled)
@@ -122,6 +141,8 @@ export function usePreferences() {
     setFontScale,
     sendOnEnter,
     setSendOnEnter,
+    systemInstruction,
+    setSystemInstruction,
     edgeRevealEnabled,
     setEdgeRevealEnabled,
     chatModel,

@@ -1,13 +1,4 @@
 .desktop-auth-view {
-  --background: var(--color-canvas);
-  --surface: var(--color-surface);
-  --surface-muted: var(--color-sunken);
-  --border: var(--color-border-subtle);
-  --text: var(--color-ink);
-  --muted-text: var(--color-secondary);
-  --subtle-text: var(--color-secondary);
-  --accent: var(--color-primary);
-  --accent-contrast: var(--color-on-primary);
   position: relative;
   height: 100dvh;
   display: grid;
@@ -15,8 +6,8 @@
   padding: calc(var(--titlebar-height) + var(--space-9)) var(--space-11)
     var(--space-15);
   overflow: auto;
-  background: var(--background);
-  color: var(--text);
+  background: var(--color-canvas);
+  color: var(--color-ink);
 }
 
 .desktop-auth-shell {
@@ -112,7 +103,7 @@
 .desktop-auth-feedback {
   min-height: 48px;
   margin: var(--space-4) 0 var(--space-8);
-  color: var(--muted-text);
+  color: var(--color-secondary);
   text-align: center;
   font-size: var(--type-caption);
   line-height: 1.45;
@@ -120,12 +111,13 @@
 
 .desktop-auth-feedback.is-error,
 .desktop-auth-code-feedback.is-visible {
-  color: var(--danger);
+  color: var(--color-danger-text);
 }
 
+.pill-button.desktop-auth-main-button[data-stretch],
 .desktop-auth-main-button {
   position: relative;
-  width: calc(100% - 8px);
+  width: calc(100% - var(--space-2) * 2);
   flex: 0 0 var(--control-submit-height);
   margin-inline: var(--space-2);
 }
@@ -169,7 +161,7 @@
 }
 
 .desktop-auth-code-form input::placeholder {
-  color: var(--muted-text);
+  color: var(--color-secondary);
 }
 
 .desktop-auth-code-icon {
@@ -180,13 +172,14 @@
   height: 100%;
   display: grid;
   place-items: center;
-  color: var(--subtle-text);
+  color: var(--color-secondary);
   pointer-events: none;
 }
 
 .desktop-auth-code-icon svg {
   width: var(--icon-md);
   height: var(--icon-md);
+  stroke-width: var(--icon-stroke-medium);
 }
 
 .desktop-auth-code-form button {
@@ -203,8 +196,8 @@
     calc(var(--surface-radius-field) - var(--auth-action-inset))
   );
   corner-shape: var(--surface-corner-shape);
-  background: var(--accent);
-  color: var(--accent-contrast);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
   cursor: pointer;
 }
 
@@ -218,6 +211,7 @@
 .desktop-auth-code-form button svg {
   width: 15px;
   height: 15px;
+  stroke-width: var(--icon-stroke-emphasis);
 }
 
 .desktop-auth-code-feedback {
@@ -233,6 +227,7 @@
 .desktop-auth-spinner {
   width: var(--icon-md);
   height: var(--icon-md);
+  stroke-width: var(--icon-stroke-medium);
   animation: auth-spinner 800ms linear infinite;
 }
 

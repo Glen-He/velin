@@ -6,29 +6,24 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  --background: var(--color-canvas);
-  --sidebar-background: var(--color-sidebar);
-  --surface: var(--color-surface);
-  --surface-muted: var(--color-sunken);
-  --border: var(--color-border-subtle);
-  --text: var(--color-ink);
-  --muted-text: var(--color-secondary);
-  --subtle-text: var(--color-secondary);
-  --accent: var(--color-primary);
-  --accent-contrast: var(--color-on-primary);
-  --user-bubble: var(--color-sunken);
-  --danger: var(--color-danger-text);
-  --danger-background: var(--color-danger-soft);
-  --menu-selection: var(--color-accent-fill);
-  --menu-selection-text: var(--color-on-accent);
-  --menu-icon-size: var(--icon-sm);
-  --focus-ring: var(--color-focus);
-  --shadow: var(--shadow-menu);
   --titlebar-height: 55px;
+  --titlebar-controls-height: 44px;
+  --sidebar-header-inset: var(--titlebar-height);
   --sidebar-toggle-inline-position: 80px;
+}
+
+/* Windows 与 Linux 使用系统原生标题栏，无需为 macOS 红绿灯预留左侧偏移。 */
+:root[data-platform='win32'],
+:root[data-platform='linux'] {
+  --titlebar-height: 44px;
+  --sidebar-header-inset: 44px;
+  --sidebar-toggle-inline-position: 10px;
+}
+
+:root {
   --sidebar-resize-track: 1px;
   --hairline-width: var(--line-width-divider);
-  --sidebar-control-height: 38px;
+  --sidebar-control-height: 34px;
   --sidebar-inline-gutter: 10px;
   --sidebar-item-inline-padding: var(--space-5);
   --corner-icon-button: var(--radius-menu-item);
@@ -52,7 +47,7 @@
   --composer-shell-min-height: 48px;
   --composer-shell-padding: var(--space-3);
   --composer-shell-radius: 24px;
-  /* 输入框下方的固定操作区：当前留空，未来放置快捷按钮。 */
+  /* 输入框下方的固定操作区高度。 */
   --composer-footer-reserved-height: 30px;
   --composer-bottom-inset: var(--space-4);
   --composer-font-size: var(--type-reading);
@@ -118,6 +113,6 @@ button {
 
 button:focus-visible,
 textarea:focus-visible {
-  outline: 3px solid var(--focus-ring);
+  outline: 3px solid var(--color-focus);
   outline-offset: 2px;
 }

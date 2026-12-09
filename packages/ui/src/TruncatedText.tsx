@@ -5,21 +5,14 @@ import './truncated-text.css'
 type TruncatedTextProps = {
   children: string
   className?: string
-  tooltip?: string
 }
 
-// CSS 只省略视觉展示，DOM 与悬停提示保留完整文字。
+// CSS 只省略视觉展示，完整文字保留在 DOM，不生成原生悬停提示。
 export function TruncatedText({
   children,
   className = '',
-  tooltip,
 }: TruncatedTextProps) {
   return (
-    <span
-      className={`truncated-text ${className}`.trim()}
-      title={tooltip ?? children}
-    >
-      {children}
-    </span>
+    <span className={`truncated-text ${className}`.trim()}>{children}</span>
   )
 }

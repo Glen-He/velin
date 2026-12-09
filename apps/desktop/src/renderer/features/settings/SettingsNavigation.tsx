@@ -1,20 +1,20 @@
 import {
-  ChevronLeft,
-  Brain,
-  Info,
-  MessageCircle,
-  Palette,
-  Search,
-  SlidersHorizontal,
-  UserRound,
-} from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+  BackIcon as ChevronLeft,
+  MemoryIcon as Brain,
+  InformationIcon as Info,
+  ChatIcon as MessageCircle,
+  AppearanceIcon as Palette,
+  SearchIcon as Search,
+  PreferencesIcon as SlidersHorizontal,
+  UserIcon as UserRound,
+} from '@velin/ui/icons/index.ts'
+import type { IconComponent } from '@velin/ui/icons/index.ts'
 import { useState } from 'react'
 import type { SettingsSection, SettingsViewProps } from './types'
 
 type NavigationItem = {
   id: SettingsSection
-  icon: LucideIcon
+  icon: IconComponent
   label: string
   iconOffsetY?: number
 }

@@ -18,6 +18,11 @@
     transform var(--motion-duration-content) var(--motion-ease-standard);
 }
 
+/* 原生拖动命中区跟随应用自己的视图状态；浮层库的 aria-hidden 仅用于辅助技术。 */
+.workspace-surface[data-view-active='false'] {
+  visibility: hidden;
+}
+
 .settings-sidebar-surface,
 .settings-content-surface {
   opacity: 0;
@@ -53,7 +58,7 @@
   overflow: hidden;
 }
 
-.app-shell.is-sidebar-collapsed .sidebar {
+.app-shell.is-sidebar-collapsed > .sidebar-panel .sidebar {
   pointer-events: none;
   transform: translateX(-10px);
 }
@@ -82,7 +87,9 @@
 
 .sidebar-toggle {
   position: absolute;
-  top: 8px;
+  top: calc(
+    (var(--titlebar-controls-height) - var(--control-icon-compact)) / 2
+  );
   left: var(--sidebar-toggle-inline-position);
   z-index: 1;
   display: grid;
@@ -92,7 +99,7 @@
   border-radius: var(--corner-icon-button);
   corner-shape: var(--surface-corner-shape);
   background: transparent;
-  color: var(--muted-text);
+  color: var(--color-secondary);
   cursor: pointer;
   pointer-events: auto;
   transition:
@@ -110,18 +117,14 @@
 }
 
 .sidebar-toggle:hover {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
-  color: var(--text);
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  color: var(--color-ink);
 }
 
 .sidebar-toggle svg {
   width: var(--icon-sidebar-action);
   height: var(--icon-sidebar-action);
-  fill: none;
   pointer-events: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 
 .no-drag {
@@ -142,7 +145,7 @@
   flex-shrink: 0;
   flex-direction: column;
   overflow: hidden;
-  background: var(--sidebar-background);
+  background: var(--color-sidebar);
   transform: none;
   -webkit-user-select: none;
   user-select: none;
@@ -167,7 +170,7 @@
   bottom: 0;
   left: 50%;
   width: var(--hairline-width);
-  background: var(--border);
+  background: var(--color-border-subtle);
   content: '';
   transform: translateX(-50%);
   transition:
@@ -177,22 +180,26 @@
 
 .sidebar-resize-handle:hover::after,
 .sidebar-resize-handle:focus-visible::after,
-.app-shell.is-sidebar-resizing .sidebar-resize-handle::after {
+.app-shell.is-sidebar-resizing > .sidebar-resize-handle::after {
   width: 1px;
-  background: color-mix(in srgb, var(--menu-selection) 62%, var(--border));
+  background: color-mix(
+    in srgb,
+    var(--color-accent-fill) 62%,
+    var(--color-border-subtle)
+  );
 }
 
 .sidebar-resize-handle:focus-visible {
   outline: none;
 }
 
-.app-shell.is-sidebar-collapsed .sidebar-resize-handle {
+.app-shell.is-sidebar-collapsed > .sidebar-resize-handle {
   opacity: 0;
 }
 
 /* 二段收起手势进行中，分隔线只隐去外观，仍要接收已捕获的指针事件。 */
 .app-shell.is-sidebar-collapsed:not(.is-sidebar-resizing)
-  .sidebar-resize-handle {
+  > .sidebar-resize-handle {
   pointer-events: none;
 }
 
@@ -209,7 +216,8 @@
 .sidebar-header {
   display: grid;
   gap: var(--space-1);
-  padding: var(--titlebar-height) var(--sidebar-inline-gutter) var(--space-6);
+  padding: var(--sidebar-header-inset) var(--sidebar-inline-gutter)
+    var(--space-6);
 }
 
 .new-conversation-button {
@@ -222,10 +230,10 @@
   border-radius: var(--corner-sidebar-control);
   corner-shape: var(--surface-corner-shape);
   background: transparent;
-  color: var(--text);
+  color: var(--color-ink);
   cursor: pointer;
   font-size: var(--type-body);
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-regular);
   text-align: left;
   transition: background var(--motion-duration-feedback) ease;
   line-height: 1;
@@ -240,7 +248,7 @@
 }
 
 .new-conversation-button:hover {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
 }
 
 .new-conversation-icon {
@@ -248,7 +256,25 @@
   width: var(--icon-sidebar-action);
   height: var(--icon-sidebar-action);
   flex: 0 0 var(--icon-sidebar-action);
-  fill: none;
-  stroke: currentColor;
   transform: translateY(-0.5px);
+}
+
+.knowledge-content-surface {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(6px);
+}
+.app-shell.is-knowledge-view .chat-content-surface {
+  opacity: 0;
+  pointer-events: none;
+}
+.app-shell.is-knowledge-view .knowledge-content-surface {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+
+.sidebar-toggle.is-inline {
+  position: static;
+  flex: 0 0 var(--control-icon-compact);
 }

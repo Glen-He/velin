@@ -1,46 +1,38 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { attachmentLimits } from '@velin/contracts/attachments'
 import { uploadFiles } from '../src/renderer/features/chat/upload-files'
 import type { MessageAttachment } from '@velin/contracts/chat'
 
 const attachment = { id: 'uploaded' } as MessageAttachment
-const file = () => ({
-  name: 'context.txt',
-  size: 3,
-  arrayBuffer: async () => new TextEncoder().encode('abc').buffer,
-})
+const file = (size = 3, name = 'context.txt') => ({ name, size }) as File
 
-test('switching account while reading a file prevents its upload', async () => {
-  const controller = new AbortController()
+test('a file above the streaming limit is rejected before upload', async () => {
   let uploads = 0
-  let callbacks = 0
+  let errors = 0
   await uploadFiles(
     [
       {
-        file: {
-          ...file(),
-          arrayBuffer: async () => {
-            controller.abort()
-            return new ArrayBuffer(3)
-          },
-        },
+        file: file(attachmentLimits.fileBytes + 1, 'huge.pdf'),
         isImage: false,
+        uploadId: crypto.randomUUID(),
       },
     ],
     {
       accountId: 'account-a',
-      signal: controller.signal,
+      signal: new AbortController().signal,
       upload: async () => {
         uploads++
         return attachment
       },
-      onUploaded: () => callbacks++,
-      onError: () => callbacks++,
-      onSettled: () => callbacks++,
+      isCanceled: () => false,
+      onUploaded: () => assert.fail('oversized file must not be uploaded'),
+      onError: () => errors++,
+      onSettled: () => {},
     },
   )
   assert.equal(uploads, 0)
-  assert.equal(callbacks, 0)
+  assert.equal(errors, 1)
 })
 
 test('unmount during upload ignores its result and does not submit remaining files', async () => {
@@ -48,7 +40,11 @@ test('unmount during upload ignores its result and does not submit remaining fil
   let uploads = 0
   let callbacks = 0
   await uploadFiles(
-    [1, 2, 3].map(() => ({ file: file(), isImage: false })),
+    [1, 2, 3].map(() => ({
+      file: file(),
+      isImage: false,
+      uploadId: crypto.randomUUID(),
+    })),
     {
       accountId: 'account-a',
       signal: controller.signal,
@@ -57,6 +53,7 @@ test('unmount during upload ignores its result and does not submit remaining fil
         controller.abort()
         return attachment
       },
+      isCanceled: () => false,
       onUploaded: () => callbacks++,
       onError: () => callbacks++,
       onSettled: () => callbacks++,
@@ -72,7 +69,11 @@ test('partial upload failure keeps successes and continues within the same scope
   let errors = 0
   let settled = 0
   await uploadFiles(
-    [1, 2, 3].map(() => ({ file: file(), isImage: false })),
+    [1, 2, 3].map(() => ({
+      file: file(),
+      isImage: false,
+      uploadId: crypto.randomUUID(),
+    })),
     {
       accountId: 'account-a',
       signal: new AbortController().signal,
@@ -80,6 +81,7 @@ test('partial upload failure keeps successes and continues within the same scope
         if (++uploads === 2) throw new Error('Failed')
         return attachment
       },
+      isCanceled: () => false,
       onUploaded: () => successes++,
       onError: () => errors++,
       onSettled: () => settled++,

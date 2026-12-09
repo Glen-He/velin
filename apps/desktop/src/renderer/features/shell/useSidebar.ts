@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
@@ -26,13 +26,15 @@ type SidebarPointerDrag = {
   phase: SidebarDragPhase
 }
 
-function clampSidebarWidth(width: number) {
-  return Math.round(
-    Math.min(maximumSidebarWidth, Math.max(minimumSidebarWidth, width)),
-  )
+function clampSidebarWidth(
+  width: number,
+  minimum = minimumSidebarWidth,
+  maximum = maximumSidebarWidth,
+) {
+  return Math.round(Math.min(maximum, Math.max(minimum, width)))
 }
 
-function readStoredSidebarWidth(key: string) {
+function readStoredSidebarWidth(key: string, minimum: number, maximum: number) {
   try {
     const storedValue = window.localStorage.getItem(key)
 
@@ -40,7 +42,7 @@ function readStoredSidebarWidth(key: string) {
       const storedWidth = Number(storedValue)
 
       if (Number.isFinite(storedWidth)) {
-        return clampSidebarWidth(storedWidth)
+        return clampSidebarWidth(storedWidth, minimum, maximum)
       }
     }
   } catch {
@@ -50,16 +52,55 @@ function readStoredSidebarWidth(key: string) {
   return defaultSidebarWidth
 }
 
-export function useSidebar() {
-  const [sidebarMode, setSidebarMode] = useState<SidebarMode>('open')
+type SidebarOptions = {
+  storageKey?: string
+  minimumWidth?: number
+  maximumWidth?: number
+  getMaximumWidth?: () => number
+  watchFullScreen?: boolean
+}
+export function useSidebar({
+  storageKey = preferenceStorageKeys.sidebarWidth,
+  minimumWidth = minimumSidebarWidth,
+  maximumWidth = maximumSidebarWidth,
+  getMaximumWidth,
+  watchFullScreen = true,
+}: SidebarOptions = {}) {
+  const effectiveMaximum = () =>
+    Math.max(
+      minimumWidth,
+      Math.min(maximumWidth, getMaximumWidth?.() ?? maximumWidth),
+    )
+  const clampWidth = (width: number) =>
+    clampSidebarWidth(width, minimumWidth, effectiveMaximum())
+  const openStorageKey = `${storageKey}:open`
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() => {
+    try {
+      return window.localStorage.getItem(openStorageKey) === 'false'
+        ? 'closed'
+        : 'open'
+    } catch {
+      return 'open'
+    }
+  })
   const [isSidebarResizing, setIsSidebarResizing] = useState(false)
   const [isSidebarAnimating, setIsSidebarAnimating] = useState(false)
   const [isEdgeRevealArmed, setIsEdgeRevealArmed] = useState(true)
   const [isFullScreen, setIsFullScreen] = useState(false)
   const [preferredSidebarWidth, setPreferredSidebarWidth] = useState(() =>
-    readStoredSidebarWidth(preferenceStorageKeys.sidebarWidth),
+    readStoredSidebarWidth(storageKey, minimumWidth, maximumWidth),
   )
-  const sidebarModeRef = useRef<SidebarMode>('open')
+  const sidebarModeRef = useRef<SidebarMode>(sidebarMode)
+  const persistOpenState = useCallback(
+    (open: boolean) => {
+      try {
+        window.localStorage.setItem(openStorageKey, String(open))
+      } catch {
+        // 忽略受限存储环境。
+      }
+    },
+    [openStorageKey],
+  )
   const sidebarPointerDragRef = useRef<SidebarPointerDrag | null>(null)
   const sidebarAnimationTimerRef = useRef<number | null>(null)
   const isSidebarOpen = sidebarMode !== 'closed'
@@ -92,6 +133,7 @@ export function useSidebar() {
   )
 
   useEffect(() => {
+    if (!watchFullScreen) return
     let isSubscribed = true
     const windowApi = window.velin.window
     const unsubscribe = windowApi.subscribeFullScreenState(setIsFullScreen)
@@ -111,9 +153,9 @@ export function useSidebar() {
       isSubscribed = false
       unsubscribe()
     }
-  }, [])
+  }, [watchFullScreen])
 
-  function startSidebarAnimation() {
+  const startSidebarAnimation = useCallback(function startSidebarAnimation() {
     if (sidebarAnimationTimerRef.current !== null) {
       window.clearTimeout(sidebarAnimationTimerRef.current)
     }
@@ -123,36 +165,46 @@ export function useSidebar() {
       sidebarAnimationTimerRef.current = null
       setIsSidebarAnimating(false)
     }, sidebarAnimationDuration)
-  }
+  }, [])
 
   // 可见性和宽度是两个独立状态：收起只切换网格轨道，不改写像素偏好。
-  function showSidebar() {
-    startSidebarAnimation()
-    sidebarModeRef.current = 'open'
-    setSidebarMode('open')
-  }
+  const showSidebar = useCallback(
+    function showSidebar() {
+      startSidebarAnimation()
+      sidebarModeRef.current = 'open'
+      setSidebarMode('open')
+      persistOpenState(true)
+    },
+    [persistOpenState, startSidebarAnimation],
+  )
 
-  function peekSidebar() {
-    if (sidebarModeRef.current !== 'closed') {
-      return
-    }
+  const peekSidebar = useCallback(
+    function peekSidebar() {
+      if (sidebarModeRef.current !== 'closed') {
+        return
+      }
 
-    startSidebarAnimation()
-    sidebarModeRef.current = 'peek'
-    setSidebarMode('peek')
-  }
+      startSidebarAnimation()
+      sidebarModeRef.current = 'peek'
+      setSidebarMode('peek')
+    },
+    [startSidebarAnimation],
+  )
 
-  function hideSidebar() {
-    startSidebarAnimation()
-    sidebarModeRef.current = 'closed'
-    setIsEdgeRevealArmed(true)
-    setIsSidebarResizing(false)
-    setSidebarMode('closed')
-  }
+  const hideSidebar = useCallback(
+    function hideSidebar() {
+      startSidebarAnimation()
+      sidebarModeRef.current = 'closed'
+      setIsEdgeRevealArmed(true)
+      setSidebarMode('closed')
+      persistOpenState(false)
+    },
+    [persistOpenState, startSidebarAnimation],
+  )
 
   function commitSidebarWidth(nextWidth: number) {
     setPreferredSidebarWidth(nextWidth)
-    storePreference(preferenceStorageKeys.sidebarWidth, nextWidth)
+    storePreference(storageKey, nextWidth)
   }
 
   function resetSidebarWidth() {
@@ -164,23 +216,39 @@ export function useSidebar() {
     commitSidebarWidth(defaultSidebarWidth)
   }
 
-  function handleSidebarPointerLeave() {
-    if (sidebarModeRef.current === 'peek') {
-      hideSidebar()
-    }
-  }
+  const handleSidebarPointerLeave = useCallback(
+    function handleSidebarPointerLeave() {
+      if (sidebarModeRef.current === 'peek') {
+        hideSidebar()
+      }
+    },
+    [hideSidebar],
+  )
 
-  function startSidebarResize(event: ReactPointerEvent<HTMLDivElement>) {
+  useEffect(() => {
+    window.addEventListener('blur', handleSidebarPointerLeave)
+    return () => window.removeEventListener('blur', handleSidebarPointerLeave)
+  }, [handleSidebarPointerLeave])
+  const toggleSidebar = useCallback(() => {
+    if (sidebarModeRef.current === 'open') hideSidebar()
+    else showSidebar()
+  }, [hideSidebar, showSidebar])
+
+  function startSidebarResize(
+    event: ReactPointerEvent<HTMLDivElement>,
+    renderedWidth = preferredSidebarWidth,
+  ) {
     if (event.pointerType === 'mouse' && event.button !== 0) {
       return
     }
 
+    if (sidebarModeRef.current === 'peek') showSidebar()
     event.currentTarget.setPointerCapture(event.pointerId)
     sidebarPointerDragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
-      startWidth: preferredSidebarWidth,
-      startedAtMinimum: preferredSidebarWidth <= minimumSidebarWidth + 0.5,
+      startWidth: renderedWidth,
+      startedAtMinimum: renderedWidth <= minimumWidth + 0.5,
       phase: 'resizing',
     }
     setIsSidebarResizing(true)
@@ -193,14 +261,12 @@ export function useSidebar() {
       return
     }
 
-    const nextWidth = clampSidebarWidth(
-      drag.startWidth + event.clientX - drag.startX,
-    )
+    const nextWidth = clampWidth(drag.startWidth + event.clientX - drag.startX)
     const decision = getSidebarDragDecision(
       drag,
       event.clientX,
       nextWidth,
-      minimumSidebarWidth,
+      minimumWidth,
       sidebarCollapsePullDistance,
     )
 
@@ -244,7 +310,7 @@ export function useSidebar() {
       drag.phase === 'resizing' && preferredSidebarWidth !== drag.startWidth
 
     if (isWidthGesture) {
-      storePreference(preferenceStorageKeys.sidebarWidth, preferredSidebarWidth)
+      storePreference(storageKey, preferredSidebarWidth)
     }
   }
 
@@ -264,10 +330,10 @@ export function useSidebar() {
         nextWidth = preferredSidebarWidth + step
         break
       case 'Home':
-        nextWidth = minimumSidebarWidth
+        nextWidth = minimumWidth
         break
       case 'End':
-        nextWidth = maximumSidebarWidth
+        nextWidth = effectiveMaximum()
         break
       default:
         return
@@ -275,7 +341,7 @@ export function useSidebar() {
 
     event.preventDefault()
 
-    const clampedWidth = clampSidebarWidth(nextWidth)
+    const clampedWidth = clampWidth(nextWidth)
 
     if (clampedWidth !== preferredSidebarWidth) {
       commitSidebarWidth(clampedWidth)
@@ -284,6 +350,9 @@ export function useSidebar() {
 
   return {
     isSidebarOpen,
+    isSidebarPinned: sidebarMode === 'open',
+    isSidebarPeeking: sidebarMode === 'peek',
+    toggleSidebar,
     isSidebarResizing,
     isSidebarAnimating,
     isEdgeRevealArmed,
@@ -298,7 +367,9 @@ export function useSidebar() {
     moveSidebarResize,
     endSidebarResize,
     handleSidebarResizeKeyDown,
-    minimumSidebarWidth,
-    maximumSidebarWidth,
+    minimumSidebarWidth: minimumWidth,
+    maximumSidebarWidth: effectiveMaximum(),
   }
 }
+
+export type SidebarController = ReturnType<typeof useSidebar>

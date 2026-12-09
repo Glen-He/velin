@@ -51,6 +51,35 @@ function page(
   }
 }
 
+test('saved conversation changes invalidate search membership on completion only', () => {
+  const { store, sent } = fixture()
+  store.send('first')
+  const first = sent.at(-1)!
+  store.receive({ ...first, type: 'message-start', messageId: 'first-reply' })
+  store.receive({
+    ...first,
+    type: 'message-complete',
+    messageId: 'first-reply',
+  })
+  const before = store.getSnapshot().conversationRevision
+  store.send('searchable followup')
+  const next = sent.at(-1)!
+  store.receive({ ...next, type: 'message-start', messageId: 'next-reply' })
+  assert.equal(store.getSnapshot().conversationRevision, before)
+  store.receive({ ...next, type: 'message-start', messageId: 'next-reply' })
+  store.receive({
+    ...next,
+    type: 'text-delta',
+    messageId: 'next-reply',
+    delta: 'answer',
+  })
+  assert.equal(store.getSnapshot().conversationRevision, before)
+  store.receive({ ...next, type: 'message-complete', messageId: 'next-reply' })
+  assert.equal(store.getSnapshot().conversationRevision, before + 1)
+  store.receive({ ...next, type: 'message-complete', messageId: 'next-reply' })
+  assert.equal(store.getSnapshot().conversationRevision, before + 1)
+})
+
 test('history reads cannot overwrite a newer send, edit or restored branch after completion', () => {
   const { store, sent } = fixture()
   store.send('first')
@@ -265,6 +294,21 @@ test('send is accepted once and stream start is idempotent', () => {
   assert.equal(Object.keys(store.getSnapshot().requests).length, 0)
 })
 
+test('a second conversation cannot send while the account already has an active request', () => {
+  const { store, sent } = fixture()
+  assert.equal(store.send('first'), true)
+  const firstConversationId = store.getSnapshot().activeConversationId
+  assert.ok(firstConversationId)
+
+  store.select(null)
+  assert.equal(store.send('second conversation'), false)
+  assert.equal(sent.length, 1)
+  assert.equal(store.getSnapshot().conversations.length, 1)
+
+  store.select(firstConversationId)
+  assert.equal(store.send('follow-up in the generating conversation'), false)
+})
+
 test('send carries the selected model and reasoning effort', () => {
   const { store, sent } = fixture()
   assert.equal(
@@ -350,6 +394,23 @@ test('completion can replace the derived title with a generated one', () => {
     title: '京都三日游规划',
   })
   assert.equal(store.getSnapshot().conversations[0].title, '京都三日游规划')
+})
+
+test('a late conversation title updates the title and invalidates search membership', () => {
+  const { store, sent } = fixture()
+  store.send('帮我规划一个三天的京都旅行')
+  const request = sent[0]
+  store.receive({ ...request, type: 'message-start', messageId: 'reply' })
+  store.receive({ ...request, type: 'message-complete', messageId: 'reply' })
+  const before = store.getSnapshot().conversationRevision
+  store.receive({
+    type: 'conversation-title',
+    requestId: request.requestId,
+    conversationId: request.conversationId,
+    title: '京都三日游规划',
+  })
+  assert.equal(store.getSnapshot().conversations[0].title, '京都三日游规划')
+  assert.equal(store.getSnapshot().conversationRevision, before + 1)
 })
 
 test('cancel invalidates request before IPC and ignores late deltas', () => {
@@ -487,15 +548,15 @@ test('regenerate is rejected while the conversation is still generating', () => 
   assert.equal(store.regenerate(request.conversationId, assistantId), false)
 })
 
-test('account reset stops every request and removes all account state', () => {
+test('account reset stops the active request and removes all account state', () => {
   const { store, sent, stopped } = fixture()
   store.send('first account')
   store.select(null)
-  store.send('another request')
+  assert.equal(store.send('another request'), false)
   store.reset()
   for (const request of sent)
     store.receive({ ...request, type: 'message-start', messageId: 'late' })
-  assert.equal(stopped.length, 2)
+  assert.equal(stopped.length, 1)
   assert.deepEqual(store.getSnapshot(), {
     conversationRevision: 0,
     conversations: [],
@@ -673,20 +734,18 @@ test('failed cancellation retains local invalidation and reports undelivered sto
   assert.deepEqual(store.getSnapshot().conversations, [])
 })
 
-test('account cleanup attempts every cancellation even when first IPC fails', () => {
+test('account cleanup completes even when the stop transport fails', () => {
   const stopped: StopMessageRequest[] = []
   const store = createChatStore({
     send: () => {},
     stop: (request) => {
       stopped.push(request)
-      if (stopped.length === 1) throw new Error('transport unavailable')
+      throw new Error('transport unavailable')
     },
   })
   store.send('first')
-  store.select(null)
-  store.send('second')
   assert.doesNotThrow(() => store.reset())
-  assert.equal(stopped.length, 2)
+  assert.equal(stopped.length, 1)
   assert.deepEqual(store.getSnapshot(), {
     conversationRevision: 0,
     conversations: [],

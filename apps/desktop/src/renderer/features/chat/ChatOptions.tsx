@@ -1,3 +1,4 @@
+import '@velin/ui/menu.css'
 import {
   chatModels,
   findChatModel,
@@ -7,7 +8,10 @@ import {
   type ReasoningEffortId,
 } from '@velin/contracts/chat'
 import { TruncatedText } from '@velin/ui/TruncatedText.tsx'
-import { Check, ChevronDown } from 'lucide-react'
+import {
+  CheckIcon as Check,
+  DisclosureDownIcon as ChevronDown,
+} from '@velin/ui/icons/index.ts'
 import { useEffect, useRef, useState } from 'react'
 import { ReasoningSlider } from './ReasoningSlider'
 
@@ -27,6 +31,7 @@ export function ChatOptions({
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  const openedByKeyboardRef = useRef(false)
   const [open, setOpen] = useState(false)
   const selectedModel = findChatModel(chatModel)
   const effortOptions = reasoningEffortsForModel(selectedModel)
@@ -40,9 +45,14 @@ export function ChatOptions({
 
   useEffect(() => {
     if (!open) return
-    menuRef.current
-      ?.querySelector<HTMLElement>('[aria-checked="true"]')
-      ?.focus()
+    if (openedByKeyboardRef.current) {
+      menuRef.current
+        ?.querySelector<HTMLElement>('[aria-checked="true"]')
+        ?.focus()
+    } else {
+      menuRef.current?.focus()
+    }
+    openedByKeyboardRef.current = false
     const closeOnOutsidePointer = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false)
     }
@@ -73,10 +83,14 @@ export function ChatOptions({
         }
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
+        onClick={(event) => {
+          openedByKeyboardRef.current = event.detail === 0
+          setOpen((current) => !current)
+        }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault()
+            openedByKeyboardRef.current = true
             setOpen(true)
           }
         }}
@@ -85,7 +99,11 @@ export function ChatOptions({
           {selectedModel.name}
         </TruncatedText>
         {selectedEffort ? (
-          <span className="chat-option-effort">{selectedEffort.name}</span>
+          <span
+            className={`chat-option-effort${selectedEffort.id !== 'none' ? ' is-active' : ''}`}
+          >
+            {selectedEffort.name}
+          </span>
         ) : null}
         <ChevronDown
           className={`chat-option-chevron${open ? ' is-open' : ''}`}
@@ -94,8 +112,9 @@ export function ChatOptions({
       </button>
       {open ? (
         <div
-          className="chat-option-menu"
+          className="chat-option-menu menu-surface"
           role="menu"
+          tabIndex={-1}
           ref={menuRef}
           onKeyDown={(event) => {
             if (event.key === 'Tab') {
@@ -116,10 +135,14 @@ export function ChatOptions({
                 ? 0
                 : event.key === 'End'
                   ? items.length - 1
-                  : (index +
-                      (event.key === 'ArrowDown' ? 1 : -1) +
-                      items.length) %
-                    items.length
+                  : index === -1
+                    ? event.key === 'ArrowDown'
+                      ? 0
+                      : items.length - 1
+                    : (index +
+                        (event.key === 'ArrowDown' ? 1 : -1) +
+                        items.length) %
+                      items.length
             event.preventDefault()
             items[next]?.focus()
           }}
@@ -127,7 +150,7 @@ export function ChatOptions({
           <div className="chat-option-group" role="group">
             {chatModels.map((model) => (
               <button
-                className="chat-option-item"
+                className="chat-option-item menu-item"
                 type="button"
                 role="menuitemradio"
                 aria-checked={model.id === chatModel}
@@ -136,7 +159,9 @@ export function ChatOptions({
                   onChatModelChange(model.id)
                 }}
               >
-                <TruncatedText>{model.name}</TruncatedText>
+                <TruncatedText className="chat-option-name">
+                  {model.name}
+                </TruncatedText>
                 {model.id === chatModel ? (
                   <Check className="chat-option-check" aria-hidden="true" />
                 ) : null}
@@ -145,7 +170,7 @@ export function ChatOptions({
           </div>
           {showSlider ? (
             <>
-              <div className="chat-option-divider" role="separator" />
+              <div className="menu-separator" role="separator" />
               <ReasoningSlider
                 key={selectedModel.id}
                 options={effortOptions}

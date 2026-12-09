@@ -8,6 +8,7 @@ import type { ElectronClientOptions } from '@better-auth/electron/client'
 import { storage } from '@better-auth/electron/storage'
 import { createAuthClient } from 'better-auth/client'
 import { app, safeStorage } from 'electron'
+import { isDevelopment } from '../runtime'
 import { protectedStorage } from './protected-storage'
 import type { BetterAuthClientPlugin, User } from 'better-auth'
 import type {
@@ -21,9 +22,10 @@ import type { SessionClientMetadata } from '@velin/contracts/session-client'
 declare const __VELIN_SERVICE_URL__: string | null
 
 export const serviceUrl = serviceOrigin(
-  (app.isPackaged ? __VELIN_SERVICE_URL__ : process.env.VELIN_API_SERVER_URL) ??
-    'http://localhost:3000',
-  !app.isPackaged,
+  isDevelopment
+    ? (process.env.VELIN_API_SERVER_URL ?? 'http://localhost:3000')
+    : (__VELIN_SERVICE_URL__ ?? ''),
+  isDevelopment,
 )
 
 function toAuthUser(user: Record<string, unknown>): AuthUser {
@@ -141,8 +143,13 @@ export async function requestDesktopAuthentication(
   ).requestAuth()
 }
 
-export async function getAuthenticatedUser(): Promise<AuthUser | null> {
-  const result = await authClient.$fetch('/get-session', { method: 'GET' })
+export async function getAuthenticatedUser(
+  signal?: AbortSignal,
+): Promise<AuthUser | null> {
+  const result = await authClient.$fetch('/get-session', {
+    method: 'GET',
+    signal,
+  })
 
   if (result.error) {
     if (result.error.status === 401) {

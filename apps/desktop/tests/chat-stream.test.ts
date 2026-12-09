@@ -56,6 +56,42 @@ function stream() {
   }
 }
 
+test('session revocation in an authenticated stream updates only the current account', async () => {
+  for (const stale of [false, true]) {
+    const input = request()
+    const source = stream()
+    let current = true
+    let unauthorized = 0
+    const events: ChatEvent[] = []
+    const runtime = new ChatStreamRuntime({
+      endpoint: 'https://api.example.test/api/chat',
+      getCookie: () => 'fixture',
+      captureScope: () => ({ isCurrent: () => current }),
+      onUnauthorized: () => {
+        unauthorized++
+      },
+      request: async () => source.response,
+    })
+    runtime.start(input, (event) => events.push(event))
+    await tick()
+    current = !stale
+    source.send({
+      type: 'error',
+      requestId: input.requestId,
+      conversationId: input.conversationId,
+      code: 'SESSION_EXPIRED',
+      message: '登录已失效，本次生成已停止。',
+    })
+    await tick()
+    assert.equal(unauthorized, stale ? 0 : 1)
+    assert.equal(
+      events.filter((event) => event.type === 'error').length,
+      stale ? 0 : 1,
+    )
+    if (stale) source.close()
+  }
+})
+
 test('chat streams reject duplicate active conversations and validate event identity', async () => {
   const input = request()
   const source = stream()
@@ -182,6 +218,49 @@ test('a terminal event releases the conversation without waiting for the HTTP bo
   runtime.stopAll()
   second.close()
   await tick()
+})
+
+test('a pending title keeps reading after completion', async () => {
+  const input = request()
+  const source = stream()
+  const events: ChatEvent[] = []
+  const runtime = new ChatStreamRuntime({
+    endpoint: 'https://api.example.test/api/chat',
+    getCookie: () => '',
+    onUnauthorized: () => {},
+    request: async () => source.response,
+  })
+  runtime.start(input, (event) => events.push(event))
+  await tick()
+  const messageId = randomUUID()
+  source.send({
+    type: 'message-start',
+    requestId: input.requestId,
+    conversationId: input.conversationId,
+    messageId,
+  })
+  source.send({
+    type: 'message-complete',
+    requestId: input.requestId,
+    conversationId: input.conversationId,
+    messageId,
+    titlePending: true,
+  })
+  await tick()
+  // 终态已到，但服务端声明标题仍在生成；此时不能取消连接或结束读取。
+  assert.equal(source.cancelled, false)
+  source.send({
+    type: 'conversation-title',
+    requestId: input.requestId,
+    conversationId: input.conversationId,
+    title: '迟到标题',
+  })
+  await tick()
+  assert.deepEqual(
+    events.map((event) => event.type),
+    ['message-start', 'message-complete', 'conversation-title'],
+  )
+  assert.ok(source.cancelled)
 })
 
 test('local cancellation emits one stop and a late unauthorized response cannot affect a new task', async () => {

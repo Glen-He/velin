@@ -2,10 +2,12 @@ import { UserFacingError } from '@velin/contracts/error-copy'
 import { isAvatarJpeg, resolveOwnedAvatarUrl } from '@velin/contracts/avatar'
 import { avatarLimits } from '@velin/contracts/policy'
 
-// 不带 Cookie、不跟随跳转；在读取过程中限制实际字节数，不能只信 Content-Length。
+// 只向认证服务的自有头像路由显式附加会话 Cookie；不跟随跳转，
+// 并在读取过程中限制实际字节数，不能只信 Content-Length。
 export async function fetchOwnedAvatarImage(
   image: string,
   serviceUrl: string,
+  cookie: string,
   request: typeof fetch = fetch,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const url = resolveOwnedAvatarUrl(image, serviceUrl)
@@ -13,6 +15,7 @@ export async function fetchOwnedAvatarImage(
   const response = await request(url, {
     redirect: 'error',
     credentials: 'omit',
+    headers: cookie ? { Cookie: cookie } : undefined,
     signal: AbortSignal.timeout(10_000),
   })
   if (

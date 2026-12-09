@@ -62,13 +62,21 @@ export function ReasoningSlider({
     const target = event.currentTarget
     target.focus()
     const thumb = thumbRef.current?.getBoundingClientRect()
-    const offset =
+    const pressedThumb =
       thumb && event.clientX >= thumb.left && event.clientX <= thumb.right
-        ? event.clientX - (thumb.left + thumb.width / 2)
-        : 0
+    const offset = pressedThumb
+      ? event.clientX - (thumb.left + thumb.width / 2)
+      : 0
+    const startX = event.clientX
+    let following = false
     const move = (pointer: globalThis.PointerEvent) => {
       if (pointer.pointerId !== sessionRef.current?.pointerId) return
       pointer.preventDefault()
+      // 单击圆点时先保持吸附位置；只有明显移动后才进入连续跟随，避免松手再回吸。
+      if (!following) {
+        if (Math.abs(pointer.clientX - startX) < 3) return
+        following = true
+      }
       setPreviewRatio(position(pointer.clientX, offset))
     }
     const finish = (pointer: globalThis.PointerEvent) => {
@@ -99,7 +107,14 @@ export function ReasoningSlider({
     window.addEventListener('pointercancel', cancelPointer, true)
     window.addEventListener('blur', cancel)
     target.setPointerCapture(event.pointerId)
-    setPreviewRatio(position(event.clientX, offset))
+    const pressed = position(event.clientX, offset)
+    // 按在滑块上保留抓取偏移；点击其他位置直接吸附到最近档位中心。
+    setPreviewRatio(
+      pressedThumb
+        ? pressed
+        : Math.round(pressed * (options.length - 1)) /
+            Math.max(1, options.length - 1),
+    )
   }
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
     const next =
@@ -118,10 +133,17 @@ export function ReasoningSlider({
     clearSession()
     commit(next)
   }
+  const isActive = preview?.id !== 'none'
   return (
     <div className="chat-reasoning-slider">
-      <div className="chat-reasoning-level" aria-live="polite">
-        {preview?.name}
+      <div className="chat-reasoning-header">
+        <span className="chat-reasoning-title">推理强度</span>
+        <span
+          className={`chat-reasoning-level${isActive ? ' is-active' : ''}`}
+          aria-live="polite"
+        >
+          {preview?.name}
+        </span>
       </div>
       <div
         className={`chat-reasoning-control${previewRatio !== null ? ' is-dragging' : ''}`}

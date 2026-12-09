@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { UserRound } from 'lucide-react'
+import { UserIcon as UserRound } from '@velin/ui/icons/index.ts'
 import { accountInitial, ownedAvatarPath } from '@velin/contracts/avatar'
 import { createAvatarCache } from './avatar-cache'
 import type { ReactNode } from 'react'

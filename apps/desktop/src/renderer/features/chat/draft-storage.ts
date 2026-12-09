@@ -1,3 +1,5 @@
+import { truncateText } from '@velin/contracts/policy'
+
 const draftStoragePrefix = 'velin:chat:draft:v2'
 const draftLengthLimit = 64 * 1024
 const draftRetentionMs = 24 * 60 * 60_000
@@ -29,8 +31,6 @@ export function pruneChatDrafts() {
   try {
     const retained: Array<{ key: string; updatedAt: number }> = []
     for (const key of Object.keys(window.localStorage)) {
-      if (key.startsWith('velin:chat:draft:v1:'))
-        window.localStorage.removeItem(key)
       if (!key.startsWith(`${draftStoragePrefix}:`)) continue
       const draft = parseDraft(window.localStorage.getItem(key))
       if (!draft) window.localStorage.removeItem(key)
@@ -73,7 +73,7 @@ export function storeChatDraft(key: string | null, value: string) {
     window.localStorage.setItem(
       key,
       JSON.stringify({
-        text: value.slice(0, draftLengthLimit),
+        text: truncateText(value, draftLengthLimit),
         updatedAt: Date.now(),
       }),
     )

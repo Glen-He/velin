@@ -46,6 +46,7 @@ type RuntimeDependencies = {
 export class ChatStreamRuntime {
   private readonly tasks = new Map<string, ChatTask>()
   private readonly conversationRequests = new Map<string, string>()
+  private readonly lateTitleControllers = new Set<AbortController>()
   private readonly dependencies: RuntimeDependencies
 
   constructor(dependencies: RuntimeDependencies) {
@@ -85,6 +86,10 @@ export class ChatStreamRuntime {
     for (const task of [...this.tasks.values()]) {
       this.stop(task.request.requestId, task.request.conversationId)
     }
+    for (const controller of [...this.lateTitleControllers]) {
+      controller.abort('stopped')
+    }
+    this.lateTitleControllers.clear()
   }
 
   private release(task: ChatTask) {
@@ -102,9 +107,18 @@ export class ChatStreamRuntime {
     const { request, emit, controller } = task
     let terminal = false
     const scope = this.dependencies.captureScope?.()
-    const timeout = setTimeout(
+    const idleTimeoutMs =
+      this.dependencies.timeoutMs ?? chatTimeouts.transportMs
+    // 按分片空闲时间重置超时，既能及时中断静默断连，又不会误杀持续输出的超长推理回复。
+    let timeout = setTimeout(() => controller.abort('timeout'), idleTimeoutMs)
+    const refreshTimeout = () => {
+      clearTimeout(timeout)
+      timeout = setTimeout(() => controller.abort('timeout'), idleTimeoutMs)
+    }
+    // 兜底硬上限（30 分钟），防止异常慢滴响应无限占用资源。
+    const hardDeadline = setTimeout(
       () => controller.abort('timeout'),
-      this.dependencies.timeoutMs ?? chatTimeouts.transportMs,
+      Math.max(idleTimeoutMs, 30 * 60_000),
     )
 
     try {
@@ -152,6 +166,8 @@ export class ChatStreamRuntime {
       }
 
       let messageId: string | null = null
+      // 只有服务端明确标记标题仍在生成时，才在终态后继续读取补发事件。
+      let readingLateTitle = false
       const decoder = new TextDecoder()
       const parser = createParser({
         maxBufferSize: chatLimits.streamBufferCharacters,
@@ -159,7 +175,6 @@ export class ChatStreamRuntime {
           if (
             message.event !== 'chat' ||
             task.stopped ||
-            terminal ||
             (scope && !scope.isCurrent())
           )
             return
@@ -177,6 +192,8 @@ export class ChatStreamRuntime {
             event.conversationId !== request.conversationId
           )
             return
+          // 终态已经释放请求；只允许补发的会话标题继续到达，其他迟到事件一律丢弃。
+          if (terminal && event.type !== 'conversation-title') return
 
           if ('messageId' in event && event.messageId) {
             if (messageId && messageId !== event.messageId) return
@@ -198,7 +215,15 @@ export class ChatStreamRuntime {
             event.type === 'message-stopped'
           ) {
             terminal = true
+            if (event.type === 'message-complete' && event.titlePending) {
+              readingLateTitle = true
+              this.lateTitleControllers.add(controller)
+            }
             this.release(task)
+          }
+          if (event.type === 'conversation-title') {
+            readingLateTitle = false
+            this.lateTitleControllers.delete(controller)
           }
           emit(
             event.type === 'error'
@@ -208,12 +233,21 @@ export class ChatStreamRuntime {
                 }
               : event,
           )
+          if (
+            event.type === 'error' &&
+            event.code === 'SESSION_EXPIRED' &&
+            !task.stopped &&
+            (!scope || scope.isCurrent())
+          ) {
+            this.dependencies.onUnauthorized()
+          }
         },
       })
 
       for await (const chunk of response.body) {
+        refreshTimeout()
         parser.feed(decoder.decode(chunk, { stream: true }))
-        if (terminal) break
+        if (terminal && !readingLateTitle) break
       }
       parser.feed(decoder.decode())
       parser.reset({ consume: true })
@@ -236,6 +270,8 @@ export class ChatStreamRuntime {
       }
     } finally {
       clearTimeout(timeout)
+      clearTimeout(hardDeadline)
+      this.lateTitleControllers.delete(controller)
       this.release(task)
     }
   }

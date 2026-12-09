@@ -61,7 +61,8 @@
 }
 .assistant-markdown blockquote {
   padding-inline-start: var(--space-7);
-  border-inline-start: 2px solid var(--color-border-subtle);
+  border-inline-start: var(--line-width-emphasis) solid
+    var(--color-border-subtle);
   color: var(--color-secondary);
 }
 .assistant-markdown blockquote > :last-child {
@@ -204,6 +205,7 @@
 .assistant-markdown [data-streamdown='code-block-copy-button'] svg {
   width: var(--icon-chat-action);
   height: var(--icon-chat-action);
+  stroke-width: var(--icon-stroke-compact);
 }
 .assistant-markdown
   [data-streamdown='code-block-copy-button']:hover:not(:disabled) {

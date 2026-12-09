@@ -1,16 +1,21 @@
+import { Button } from '@velin/ui/Button.tsx'
+import { KnowledgeReference } from './KnowledgeReference'
 import {
-  ArrowDown,
-  ArrowUp,
-  Brain,
-  Check,
-  ChevronRight,
-  Copy,
-  LoaderCircle,
-  Pencil,
-  RefreshCw,
-  History,
-  X,
-} from 'lucide-react'
+  ScrollToLatestIcon as ArrowDown,
+  SendIcon as ArrowUp,
+  MemoryIcon as Brain,
+  CheckIcon as Check,
+  DisclosureRightIcon as ChevronRight,
+  CopyIcon as Copy,
+  CreateDocumentIcon as FilePlus2,
+  LoadingIcon as LoaderCircle,
+  EditIcon as Pencil,
+  RefreshIcon as RefreshCw,
+  HistoryIcon as History,
+  CloseIcon as X,
+} from '@velin/ui/icons/index.ts'
+import { pageFromMarkdown } from '@velin/contracts/page-markdown'
+import { errorMessage as localizeError } from '@velin/contracts/error-copy'
 import {
   lazy,
   Suspense,
@@ -32,7 +37,8 @@ import Composer from './Composer'
 import { ConversationVersionsDialog } from './ConversationVersionsDialog'
 import type { ChatHistoryStatus } from './chat-store'
 import { chatKeyAction } from './keyboard-policy'
-import { chatLimits } from '@velin/contracts/policy'
+import { preservedScrollTop } from './scroll-compensation'
+import { chatLimits, truncateText } from '@velin/contracts/policy'
 import { copyFeedbackDurationMs } from '@velin/ui/clipboard-feedback.ts'
 
 type ChatViewProps = {
@@ -41,6 +47,8 @@ type ChatViewProps = {
   conversation?: Conversation
   errorMessage?: string
   isStreaming: boolean
+  // 当前账号在其他会话生成中；可以继续阅读和输入，但不能发送。
+  isAccountBusy: boolean
   sendOnEnter: boolean
   historyStatus?: ChatHistoryStatus
   historyError?: string
@@ -53,7 +61,12 @@ type ChatViewProps = {
   earlierError?: string | null
   onLoadEarlier: () => void
   onRetryHistory: () => void
-  onSendMessage: (content: string, attachments: MessageAttachment[]) => boolean
+  onSendMessage: (
+    content: string,
+    attachments: MessageAttachment[],
+    knowledgeDocumentIds: string[],
+  ) => boolean
+  onOpenKnowledgeDocument?: (documentId: string) => void
   onEditMessage: (
     conversationId: string,
     messageId: string,
@@ -64,6 +77,7 @@ type ChatViewProps = {
 }
 
 type MessageBubbleProps = {
+  accountId: string | null
   onOpenVersions?: () => void
   canRetry?: boolean
   conversationId: string
@@ -74,6 +88,7 @@ type MessageBubbleProps = {
   canRegenerate: boolean
   onEditMessage: ChatViewProps['onEditMessage']
   onRegenerate: (conversationId: string, messageId: string) => boolean
+  onOpenKnowledgeDocument?: (documentId: string) => void
 }
 
 const scrollAwayThreshold = 80
@@ -118,6 +133,7 @@ function ReasoningBlock({
 }
 
 function MessageBubble({
+  accountId,
   conversationId,
   isStreaming,
   isStreamingAssistant,
@@ -127,14 +143,22 @@ function MessageBubble({
   onEditMessage,
   onRegenerate,
   onOpenVersions,
+  onOpenKnowledgeDocument,
   canRetry,
 }: MessageBubbleProps) {
   const isUserMessage = message.role === 'user'
   const isComposingRef = useRef(false)
   const editorRef = useRef<HTMLTextAreaElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const [isEditing, setIsEditing] = useState(false)
   const [editValue, setEditValue] = useState(message.content)
   const [copyFeedback, setCopyFeedback] = useState(0)
+  const [copyFailed, setCopyFailed] = useState(false)
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>(
+    'idle',
+  )
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const copyBusyRef = useRef(false)
   const isCopyPending = !isUserMessage && message.status === 'streaming'
   const canCopy = !isCopyPending && message.content.length > 0
   const canSubmitEdit = editValue.trim().length > 0 && !isStreaming
@@ -166,15 +190,85 @@ function MessageBubble({
   }, [isEditing])
 
   async function copyMessage() {
-    if (!message.content) {
+    if (!canCopy || copyBusyRef.current) {
       return
     }
 
+    copyBusyRef.current = true
+    setCopyFailed(false)
     try {
+      // 助手回复同时写入 text/plain（Markdown 原文）与 text/html（富文本），
+      // 贴入 Word / WPS / 飞书 / 邮件时保留标题、列表与表格，贴入编辑器时保留纯 Markdown。
+      if (
+        !isUserMessage &&
+        contentRef.current &&
+        typeof ClipboardItem !== 'undefined' &&
+        typeof navigator.clipboard.write === 'function'
+      ) {
+        const clone = contentRef.current.cloneNode(true) as HTMLElement
+        for (const node of clone.querySelectorAll('button, .katex-mathml')) {
+          node.remove()
+        }
+        const html = clone.innerHTML
+        if (html) {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              'text/plain': new Blob([message.content], { type: 'text/plain' }),
+              'text/html': new Blob([html], { type: 'text/html' }),
+            }),
+          ])
+          setCopyFeedback((currentFeedback) => currentFeedback + 1)
+          return
+        }
+      }
       await navigator.clipboard.writeText(message.content)
       setCopyFeedback((currentFeedback) => currentFeedback + 1)
     } catch {
-      setCopyFeedback(0)
+      try {
+        await navigator.clipboard.writeText(message.content)
+        setCopyFeedback((currentFeedback) => currentFeedback + 1)
+      } catch {
+        setCopyFeedback(0)
+        setCopyFailed(true)
+      }
+    } finally {
+      copyBusyRef.current = false
+    }
+  }
+
+  async function saveReplyToKnowledge() {
+    if (!accountId || !canCopy || saveState === 'saving') return
+    setSaveState('saving')
+    setSaveError(null)
+    try {
+      const home = await window.velin.knowledge.execute(accountId, {
+        action: 'ensureHome',
+      })
+      if (home.action !== 'ensureHome') throw new Error('无法定位个人知识库。')
+      const heading =
+        message.content
+          .split('\n')
+          .map((line) => line.replace(/^#+\s*/, '').trim())
+          .find((line) => line.length > 0) ?? 'AI 对话沉淀'
+      const title =
+        truncateText(heading.replaceAll('\u0000', ''), 60) || 'AI 对话沉淀'
+      const content = pageFromMarkdown(message.content)
+      const saved = await window.velin.knowledge.execute(accountId, {
+        action: 'saveNote',
+        documentId: crypto.randomUUID(),
+        baseId: home.base.id,
+        parentId: null,
+        title,
+        content,
+        expectedRevision: '0',
+        mutationId: crypto.randomUUID(),
+      })
+      if (saved.action !== 'saveNote') throw new Error('保存知识库页面失败。')
+      setSaveState('saved')
+      window.setTimeout(() => setSaveState('idle'), copyFeedbackDurationMs)
+    } catch (cause) {
+      setSaveState('idle')
+      setSaveError(localizeError(cause, '存入知识库失败，请稍后重试。'))
     }
   }
 
@@ -288,7 +382,7 @@ function MessageBubble({
               isUserMessage ? 'user-message' : 'assistant-message'
             }`}
           >
-            <div className="message-content">
+            <div className="message-content" ref={contentRef}>
               {isUserMessage ? (
                 message.content
               ) : (
@@ -320,6 +414,9 @@ function MessageBubble({
                 message.context.sources.length
                   ? `参考 ${message.context.sources.length} 处资料`
                   : '',
+                message.context.knowledgeSources.length
+                  ? `参考 ${message.context.knowledgeSources.length} 处公司资料`
+                  : '',
                 message.context.historySources.length
                   ? `参考 ${new Set(message.context.historySources.map((source) => source.messageId)).size} 条历史消息`
                   : '',
@@ -340,10 +437,17 @@ function MessageBubble({
                 <blockquote>{source.excerpt}</blockquote>
               </div>
             ))}
+            {message.context.documentCoverage !== 'complete' ? (
+              <p>
+                {message.context.documentCoverage === 'partial'
+                  ? '部分文件内容未能完整提取，本轮结论仅适用于已提取内容。'
+                  : '文件的提取覆盖范围尚未确认，不能视为已核对全文。'}
+              </p>
+            ) : null}
             {message.context.documentPartial ? (
               <p>
                 {message.context.documentsSummarized
-                  ? '本轮使用全文逐段整理结果，压缩可能遗漏细节，可继续追问具体原文。'
+                  ? '本轮使用已提取内容的逐段整理结果，压缩可能遗漏细节，可继续追问具体原文。'
                   : '本轮使用相关摘录，未提供文件全文。'}
               </p>
             ) : null}
@@ -356,17 +460,32 @@ function MessageBubble({
                 <blockquote>{source.excerpt}</blockquote>
               </div>
             ))}
+            {message.context.knowledgeSources.map((source, index) => (
+              <KnowledgeReference
+                key={source.chunkId}
+                source={source}
+                accountId={accountId}
+                index={index}
+                onOpenKnowledgeDocument={onOpenKnowledgeDocument}
+              />
+            ))}
           </details>
         ) : null}
         {!isUserMessage && message.context?.imagesLimited ? (
           <p className="message-status">本轮图片超出预算，仅提供了近期图片。</p>
         ) : null}
         {!isUserMessage && message.status === 'incomplete' ? (
-          <p className="message-status">回复未完整生成，可重新生成。</p>
+          <p className="message-status" role="status">
+            回复未完整生成，可重新生成。
+          </p>
         ) : !isUserMessage && message.status === 'failed' ? (
-          <p className="message-status is-failed">生成失败</p>
+          <p className="message-status is-failed" role="alert">
+            生成失败
+          </p>
         ) : !isUserMessage && message.status === 'cancelled' ? (
-          <p className="message-status">生成已停止</p>
+          <p className="message-status" role="status">
+            生成已停止
+          </p>
         ) : null}
         {!isEditing ? (
           <div className="message-actions" aria-label="消息操作">
@@ -420,6 +539,32 @@ function MessageBubble({
                 <Copy aria-hidden="true" />
               )}
             </button>
+            {!isUserMessage && accountId && canCopy ? (
+              <button
+                className={`message-action-button${saveState === 'saving' ? ' is-pending' : ''}`}
+                type="button"
+                disabled={saveState === 'saving'}
+                aria-label={
+                  saveState === 'saved'
+                    ? '已存入我的知识库'
+                    : saveState === 'saving'
+                      ? '正在存入知识库'
+                      : '存入我的知识库'
+                }
+                onClick={() => void saveReplyToKnowledge()}
+              >
+                {saveState === 'saving' ? (
+                  <LoaderCircle
+                    className="message-action-spinner"
+                    aria-hidden="true"
+                  />
+                ) : saveState === 'saved' ? (
+                  <Check aria-hidden="true" />
+                ) : (
+                  <FilePlus2 aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
             {!isUserMessage && canRegenerate ? (
               <button
                 className="message-action-button"
@@ -453,6 +598,16 @@ function MessageBubble({
             ) : null}
           </div>
         ) : null}
+        {copyFailed ? (
+          <p className="message-status is-failed" role="alert">
+            复制失败，请重试，或选择文字后复制。
+          </p>
+        ) : null}
+        {saveError ? (
+          <p className="message-status is-failed" role="alert">
+            {saveError}
+          </p>
+        ) : null}
       </div>
     </div>
   )
@@ -463,6 +618,7 @@ function ChatView({
   conversation,
   errorMessage,
   isStreaming,
+  isAccountBusy,
   sendOnEnter,
   historyStatus,
   historyError,
@@ -476,6 +632,7 @@ function ChatView({
   onLoadEarlier,
   onRetryHistory,
   onSendMessage,
+  onOpenKnowledgeDocument,
   onEditMessage,
   onRegenerateMessage,
   onStopMessage,
@@ -487,6 +644,7 @@ function ChatView({
     !isStreaming && messages.some((message) => message.status === 'streaming')
   const restoring = historyStatus === 'restoring'
   const isReadOnly = remoteStreaming || restoring
+  const isBusyElsewhere = isAccountBusy && !isReadOnly
   const hasMessages = messages.length > 0
   const isHistoryPending =
     conversation !== undefined &&
@@ -581,10 +739,11 @@ function ChatView({
   function handleSendMessage(
     content: string,
     attachments: MessageAttachment[],
+    knowledgeDocumentIds: string[],
   ) {
     shouldFollowMessagesRef.current = true
     updateScrollPosition(false)
-    return onSendMessage(content, attachments)
+    return onSendMessage(content, attachments, knowledgeDocumentIds)
   }
 
   function handleLoadEarlier() {
@@ -641,11 +800,15 @@ function ChatView({
       return
     }
     if (messages[0]?.id === metrics.firstMessageId) {
+      // 加载更早失败后可能没有新增消息；清掉过期高度，避免后续消息替换误用。
+      prependMetricsRef.current = null
       return
     }
 
-    messageList.scrollTop =
-      messageList.scrollHeight - metrics.scrollHeight + metrics.scrollTop
+    messageList.scrollTop = preservedScrollTop(
+      metrics,
+      messageList.scrollHeight,
+    )
     prependMetricsRef.current = null
   }, [messages])
 
@@ -715,6 +878,7 @@ function ChatView({
       conversationId={conversation?.id}
       isStreaming={isStreaming}
       isReadOnly={isReadOnly}
+      isAccountBusy={isBusyElsewhere}
       sendOnEnter={sendOnEnter}
       chatModel={chatModel}
       reasoningEffort={reasoningEffort}
@@ -736,13 +900,9 @@ function ChatView({
           <p className="chat-error" role="alert">
             {historyError ?? '读取对话失败，请稍后重试。'}
           </p>
-          <button
-            className="history-retry-button"
-            type="button"
-            onClick={onRetryHistory}
-          >
+          <Button variant="secondary" type="button" onClick={onRetryHistory}>
             重新读取
-          </button>
+          </Button>
         </div>
       </main>
     )
@@ -766,19 +926,18 @@ function ChatView({
         <div
           ref={messageListRef}
           className="message-list"
-          aria-live="polite"
           onScroll={handleMessageListScroll}
         >
           {hasEarlierMessages ? (
             <div className="history-load-earlier">
-              <button
-                className="history-load-earlier-button"
+              <Button
+                variant="secondary"
                 type="button"
                 disabled={isLoadingEarlier || isStreaming || isReadOnly}
                 onClick={handleLoadEarlier}
               >
                 加载更早消息
-              </button>
+              </Button>
               {earlierError ? (
                 <p className="history-load-error" role="alert">
                   {earlierError}
@@ -788,9 +947,10 @@ function ChatView({
           ) : null}
           {messages.map((message, index) => (
             <MessageBubble
+              accountId={accountId}
               key={message.id}
               conversationId={conversation?.id ?? ''}
-              isStreaming={isStreaming || isReadOnly}
+              isStreaming={isStreaming || isReadOnly || isBusyElsewhere}
               isStreamingAssistant={
                 (isStreaming || remoteStreaming) &&
                 message.role === 'assistant' &&
@@ -815,6 +975,7 @@ function ChatView({
               }
               onEditMessage={handleEditMessage}
               onRegenerate={onRegenerateMessage}
+              onOpenKnowledgeDocument={onOpenKnowledgeDocument}
             />
           ))}
         </div>
@@ -824,6 +985,11 @@ function ChatView({
             <div className="empty-state">
               <h1>随时可以开始。</h1>
             </div>
+            {isBusyElsewhere ? (
+              <p className="message-status" role="status">
+                当前账号正在其他对话生成回复，完成后可继续。
+              </p>
+            ) : null}
             {errorMessage ? (
               <div className="chat-error" role="alert">
                 {errorMessage}
@@ -841,6 +1007,10 @@ function ChatView({
               {restoring
                 ? '正在恢复历史版本…'
                 : '此对话正在其他窗口生成回复，完成后可继续。'}
+            </p>
+          ) : isBusyElsewhere ? (
+            <p className="message-status" role="status">
+              当前账号正在其他对话生成回复，完成后可继续。
             </p>
           ) : null}
           {isAwayFromBottom ? (

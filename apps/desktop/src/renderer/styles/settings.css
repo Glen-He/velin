@@ -4,8 +4,8 @@
   height: 100%;
   min-width: 0;
   overflow: hidden;
-  background: var(--background);
-  color: var(--text);
+  background: var(--color-canvas);
+  color: var(--color-ink);
 }
 
 .settings-back-button {
@@ -18,7 +18,7 @@
   border-radius: var(--corner-sidebar-control);
   corner-shape: var(--surface-corner-shape);
   background: transparent;
-  color: var(--text);
+  color: var(--color-ink);
   cursor: pointer;
   font-size: var(--type-body);
   font-weight: var(--weight-semibold);
@@ -29,7 +29,7 @@
 }
 
 .settings-back-button:hover {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
 }
 
 .settings-back-button *,
@@ -43,7 +43,7 @@
   height: 100%;
   min-width: var(--sidebar-width);
   overflow: hidden;
-  background: var(--sidebar-background);
+  background: var(--color-sidebar);
   -webkit-user-select: none;
   user-select: none;
 }
@@ -70,18 +70,18 @@
   padding-block: 0;
   border-radius: var(--corner-sidebar-control);
   corner-shape: var(--surface-corner-shape);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
-  color: var(--muted-text);
+  background: color-mix(in srgb, var(--color-ink) 6%, transparent);
+  color: var(--color-secondary);
   cursor: text;
   transition: background var(--motion-duration-feedback) ease;
 }
 
 .settings-search-field:hover {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
 }
 
 .settings-search-field:focus-within {
-  background: color-mix(in srgb, var(--text) 9%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 9%, transparent);
 }
 
 .settings-search-field input {
@@ -91,13 +91,13 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: var(--text);
+  color: var(--color-ink);
   font-size: var(--type-control);
   line-height: 1;
 }
 
 .settings-search-field input::placeholder {
-  color: var(--muted-text);
+  color: var(--color-secondary);
 }
 
 .settings-search-field input::-webkit-search-cancel-button {
@@ -110,7 +110,7 @@
 
 .settings-navigation-group h2 {
   margin: 0 0 9px var(--space-2);
-  color: var(--muted-text);
+  color: var(--color-secondary);
   font-size: var(--type-control);
   font-weight: var(--weight-semibold);
   line-height: 1.2;
@@ -131,7 +131,7 @@
   border-radius: var(--corner-sidebar-control);
   corner-shape: var(--surface-corner-shape);
   background: transparent;
-  color: var(--text);
+  color: var(--color-ink);
   cursor: pointer;
   font-size: var(--type-body);
   font-weight: var(--weight-semibold);
@@ -142,7 +142,7 @@
 
 .settings-navigation-item:hover,
 .settings-navigation-item[aria-current='page'] {
-  background: color-mix(in srgb, var(--text) 8%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
 }
 
 .settings-navigation-icon {
@@ -165,7 +165,7 @@
 
 .settings-search-empty {
   margin: var(--space-4) var(--sidebar-item-inline-padding);
-  color: var(--muted-text);
+  color: var(--color-secondary);
   font-size: var(--type-caption);
   line-height: 1.35;
 }
@@ -177,7 +177,7 @@
   min-height: 0;
   overflow: auto;
   padding-top: var(--titlebar-height);
-  background: var(--background);
+  background: var(--color-canvas);
   animation: content-reveal var(--motion-duration-content)
     var(--motion-ease-feedback);
 }
@@ -217,9 +217,10 @@
 .card-dialog {
   width: min(100%, var(--dialog-width-edit));
   min-width: 0;
+  border: var(--line-width-panel) solid var(--color-border-subtle);
   border-radius: var(--radius-card);
   corner-shape: var(--surface-corner-shape);
-  background: var(--surface);
+  background: var(--color-surface);
   box-shadow: var(--shadow-dialog);
   padding: var(--space-9);
   animation: surface-reveal var(--motion-duration-overlay)
@@ -230,18 +231,10 @@
   width: min(100%, var(--dialog-width-list));
 }
 
-.card-dialog-title {
-  margin: 0 0 var(--space-7);
-  color: var(--text);
-  font-size: var(--type-subtitle);
-  font-weight: var(--weight-semibold);
-  line-height: 1.2;
-}
-
 .card-dialog-feedback {
   min-height: 15px;
   margin: var(--space-3) 0 0;
-  color: var(--muted-text);
+  color: var(--color-secondary);
   font-size: var(--type-caption);
   line-height: 1.2;
   overflow-wrap: anywhere;
@@ -285,7 +278,7 @@
 }
 
 .session-name {
-  color: var(--text);
+  color: var(--color-ink);
   font-size: var(--type-body);
   font-weight: var(--weight-medium);
   line-height: 1.25;
@@ -308,6 +301,7 @@
 .session-icon svg {
   width: var(--icon-lg);
   height: var(--icon-lg);
+  stroke-width: var(--icon-stroke-medium);
 }
 
 .session-current-badge {
@@ -327,7 +321,7 @@
 
 .session-meta {
   overflow: hidden;
-  color: var(--muted-text);
+  color: var(--color-secondary);
   font-size: var(--type-caption);
   line-height: 1.4;
   white-space: nowrap;
@@ -346,35 +340,6 @@
   }
 }
 
-.settings-segmented-control {
-  display: flex;
-  gap: var(--space-1);
-  padding: var(--space-1);
-  border-radius: var(--radius-pill);
-  corner-shape: round;
-  background: var(--surface-muted);
-}
-
-.settings-segmented-option {
-  min-width: 48px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  corner-shape: round;
-  background: transparent;
-  color: var(--muted-text);
-  cursor: pointer;
-  font-size: var(--type-caption);
-  font-weight: var(--weight-medium);
-  line-height: 1;
-}
-
-.settings-segmented-option[aria-pressed='true'] {
-  background: var(--surface);
-  box-shadow: 0 1px 3px rgba(20, 22, 26, 0.12);
-  color: var(--text);
-}
-
 .settings-switch {
   position: relative;
   width: 36px;
@@ -383,13 +348,18 @@
   padding: 0;
   border-radius: var(--radius-pill);
   corner-shape: round;
-  background: color-mix(in srgb, var(--text) 18%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 18%, transparent);
   cursor: pointer;
   transition: background var(--motion-duration-feedback) ease;
 }
 
+.settings-switch:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
 .settings-switch[aria-checked='true'] {
-  background: var(--menu-selection);
+  background: var(--color-accent-fill);
 }
 
 .settings-switch-thumb {
@@ -400,8 +370,8 @@
   height: 16px;
   border-radius: var(--radius-circle);
   corner-shape: round;
-  background: var(--color-canvas);
-  box-shadow: 0 1px 3px rgba(20, 22, 26, 0.24);
+  background: var(--color-on-accent);
+  box-shadow: var(--shadow-control);
   transition: transform var(--motion-duration-feedback)
     var(--motion-ease-standard);
 }
@@ -432,7 +402,7 @@
   width: 88px;
   padding: 3px var(--space-1) 0;
   background: transparent;
-  color: var(--muted-text);
+  color: var(--color-secondary);
   cursor: pointer;
 }
 
@@ -447,7 +417,7 @@
 }
 
 .settings-appearance-option[aria-pressed='true'] {
-  color: var(--text);
+  color: var(--color-ink);
 }
 
 .settings-appearance-option:focus-visible {
@@ -455,7 +425,7 @@
 }
 
 .settings-appearance-option:focus-visible .settings-appearance-preview {
-  outline: 3px solid var(--focus-ring);
+  outline: 3px solid var(--color-focus);
   outline-offset: 2px;
 }
 
@@ -483,7 +453,7 @@
 
 /* 选中状态直接着色预览窗口的既有边框，不再扩张外层阴影。 */
 .settings-appearance-option[aria-pressed='true'] .settings-preview-window {
-  border-color: var(--menu-selection);
+  border-color: var(--color-accent-fill);
 }
 
 .settings-preview-window.is-single {
@@ -556,4 +526,24 @@
   display: flex;
   align-items: center;
   margin: 0;
+}
+
+.settings-instruction-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-5);
+  padding: var(--panel-row-gutter);
+}
+
+.settings-instruction-input {
+  width: 100%;
+  min-height: 96px;
+}
+
+.settings-instruction-hint {
+  margin: 0;
+  font-size: var(--type-caption);
+  color: var(--color-secondary);
+  line-height: 1.4;
 }

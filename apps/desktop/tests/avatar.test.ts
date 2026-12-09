@@ -35,15 +35,17 @@ test('owned avatar references use canonical relative paths without legacy URL su
   assert.equal(accountInitial('', 'test@example.test'), 'T')
 })
 
-test('avatar transport does not send credentials or follow redirects', async () => {
+test('avatar transport sends only an explicit cookie and does not follow redirects', async () => {
+  const cookie = 'velin.session_token=fixture'
   const bytes = await fetchOwnedAvatarImage(
     path,
     'https://api.example.test',
+    cookie,
     async (url, options) => {
       assert.equal(url, `https://api.example.test${path}`)
       assert.equal(options?.credentials, 'omit')
       assert.equal(options?.redirect, 'error')
-      assert.equal(options?.headers, undefined)
+      assert.deepEqual(options?.headers, { Cookie: cookie })
       assert.ok(options?.signal)
       return new Response(jpeg, { headers: { 'content-type': 'image/jpeg' } })
     },
@@ -54,6 +56,7 @@ test('avatar transport does not send credentials or follow redirects', async () 
     fetchOwnedAvatarImage(
       `https://api.example.test${path}`,
       'https://api.example.test',
+      cookie,
       async () => {
         called = true
         return new Response(jpeg)
@@ -79,6 +82,7 @@ test('avatar reads bound actual bytes and cancel rejected bodies', async () => {
       fetchOwnedAvatarImage(
         path,
         'https://api.example.test',
+        'velin.session_token=fixture',
         async () =>
           new Response(body, {
             headers: { 'content-type': contentType, 'content-length': '6' },
@@ -91,6 +95,7 @@ test('avatar reads bound actual bytes and cancel rejected bodies', async () => {
     fetchOwnedAvatarImage(
       path,
       'https://api.example.test',
+      'velin.session_token=fixture',
       async () =>
         new Response('invalid', { headers: { 'content-type': 'image/jpeg' } }),
     ),

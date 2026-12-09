@@ -4,7 +4,9 @@ export const preferenceStorageKeys = {
   edgeRevealEnabled: 'velin:preference:edge-reveal-enabled',
   fontScale: 'velin:preference:font-scale',
   sendOnEnter: 'velin:preference:send-on-enter',
+  systemInstruction: 'velin:preference:system-instruction',
   sidebarWidth: 'velin:preference:sidebar-width',
+  knowledgeSidebarWidth: 'velin:preference:knowledge-sidebar-width',
 } as const
 
 export function reasoningEffortStorageKey(modelId: string) {
@@ -52,6 +54,16 @@ export function readStoredBoolean(key: string, fallback: boolean) {
   }
 
   return fallback
+}
+
+export function readStoredString(key: string, maxLength: number) {
+  try {
+    const storedValue = window.localStorage.getItem(key)
+    if (typeof storedValue === 'string') return storedValue.slice(0, maxLength)
+  } catch {
+    // 存储不可用时，当前会话仍可使用偏好设置。
+  }
+  return ''
 }
 
 export function storePreference(key: string, value: string | boolean | number) {

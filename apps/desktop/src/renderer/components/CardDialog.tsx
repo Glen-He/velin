@@ -1,3 +1,4 @@
+import { DialogHeader } from '@velin/ui/DialogHeader.tsx'
 import { Modal } from '@velin/ui/Modal.tsx'
 import type { ReactNode } from 'react'
 
@@ -11,21 +12,37 @@ export function CardDialog({
   width = 'edit',
   children,
   focusKey,
+  focusFirstInput,
+  closeDisabled = false,
 }: {
   title: string
   onClose: () => void
   width?: CardDialogWidth
   children: ReactNode
   focusKey?: string
+  focusFirstInput?: boolean
+  closeDisabled?: boolean
 }) {
+  const close = () => {
+    if (!closeDisabled) onClose()
+  }
   return (
-    <Modal label={title} onClose={onClose} focusKey={focusKey}>
-      <div className="card-dialog-scrim" onPointerDown={onClose}>
+    <Modal
+      label={title}
+      onClose={close}
+      focusKey={focusKey}
+      focusFirstInput={focusFirstInput}
+    >
+      <div className="card-dialog-scrim" onPointerDown={close}>
         <div
           className={`card-dialog is-${width}`}
           onPointerDown={(event) => event.stopPropagation()}
         >
-          <h2 className="card-dialog-title">{title}</h2>
+          <DialogHeader
+            title={title}
+            onClose={close}
+            closeDisabled={closeDisabled}
+          />
           {children}
         </div>
       </div>

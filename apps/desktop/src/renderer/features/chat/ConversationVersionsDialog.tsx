@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button } from '@velin/ui/Button.tsx'
+import { ActionGroup, Button } from '@velin/ui/Button.tsx'
 import { errorMessage } from '@velin/contracts/error-copy'
 import type { ConversationVersion } from '@velin/contracts/memory'
 import { CardDialog } from '../../components/CardDialog'
@@ -43,10 +43,23 @@ export function ConversationVersionsDialog({
       <p className="memory-description">
         编辑和重新生成前的记录保留在这里。恢复时，当前版本也会保存。
       </p>
-      {error ? <p role="alert">{error}</p> : null}
-      {!versions && !error ? <p aria-live="polite">正在读取…</p> : null}
-      {versions?.length === 0 ? <p>还没有其他版本。</p> : null}
-      <div className="version-list">
+      {error ? (
+        <p className="card-dialog-feedback is-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <div className="version-list" aria-busy={!versions && !error}>
+        {!versions && !error ? (
+          <div className="memory-empty">
+            <p role="status">正在读取…</p>
+          </div>
+        ) : null}
+        {versions?.length === 0 ? (
+          <div className="memory-empty">
+            <p>还没有其他版本</p>
+            <span>编辑消息或重新生成后，历史版本会保留在这里。</span>
+          </div>
+        ) : null}
         {versions?.map((version) => (
           <article className="version-entry" key={version.id}>
             <p>{version.preview}</p>
@@ -82,18 +95,20 @@ export function ConversationVersionsDialog({
           </article>
         ))}
       </div>
-      {error ? (
-        <Button
-          variant="secondary"
-          disabled={busy}
-          onClick={() => setRetry((value) => value + 1)}
-        >
-          重新读取
+      <ActionGroup className="card-dialog-actions">
+        {error ? (
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => setRetry((value) => value + 1)}
+          >
+            重新读取
+          </Button>
+        ) : null}
+        <Button variant="outline" onClick={onClose}>
+          关闭
         </Button>
-      ) : null}
-      <Button variant="outline" onClick={onClose}>
-        关闭
-      </Button>
+      </ActionGroup>
     </CardDialog>
   )
 }

@@ -1,4 +1,4 @@
-import { Check, Copy } from 'lucide-react'
+import { CheckIcon as Check, CopyIcon as Copy } from '@velin/ui/icons/index.ts'
 import { cloneElement, isValidElement, memo } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import { code } from '@streamdown/code'
@@ -21,14 +21,21 @@ import type {
 import 'katex/dist/katex.min.css'
 import './assistant-markdown.css'
 import AssistantDiagram from './AssistantDiagram'
+import { rehypeWithoutHoverTitles } from './markdown-hover'
 
+const math = createMathPlugin({
+  singleDollarTextMath: true,
+  errorColor: 'var(--color-secondary)',
+})
 const streamdownPlugins = {
   code,
   cjk,
-  math: createMathPlugin({
-    singleDollarTextMath: true,
-    errorColor: 'var(--color-secondary)',
-  }),
+  math: {
+    ...math,
+    rehypePlugin: {
+      plugins: [math.rehypePlugin, rehypeWithoutHoverTitles],
+    },
+  },
 }
 const streamdownControls = {
   code: { copy: true, download: false },
@@ -120,7 +127,7 @@ const markdownComponents = {
         href={url}
         onClick={(event) => {
           event.preventDefault()
-          void window.velin.chat.openExternalLink(url)
+          void window.velin.chat.openExternalLink(url).catch(() => {})
         }}
       >
         {children}

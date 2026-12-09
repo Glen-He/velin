@@ -46,16 +46,26 @@ export class ChatMemoryClient {
     }
     return value
   }
+  // 结构化解析失败属于读取失败，不能以未处理异常结束 IPC，也不伪装成空数据。
+  private toMemoryState(value: unknown) {
+    const parsed = memoryStateSchema.safeParse(value)
+    if (!parsed.success)
+      throw new UserFacingError('记忆数据不完整，请重新读取。')
+    return parsed.data
+  }
   async read() {
-    return memoryStateSchema.parse(await this.request('memory'))
+    return this.toMemoryState(await this.request('memory'))
   }
   async update(action: MemoryAction) {
-    return memoryStateSchema.parse(await this.request('memory', action))
+    return this.toMemoryState(await this.request('memory', action))
   }
   async versions(input: ConversationVersionRequest) {
-    return conversationVersionsSchema.parse(
+    const parsed = conversationVersionsSchema.safeParse(
       await this.request(`conversations/${input.conversationId}/versions`),
     )
+    if (!parsed.success)
+      throw new UserFacingError('历史版本数据不完整，请重新读取。')
+    return parsed.data
   }
   async restore(input: ConversationVersionRequest) {
     await this.request(`conversations/${input.conversationId}/versions`, {

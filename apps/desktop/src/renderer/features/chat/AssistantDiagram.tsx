@@ -1,5 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { useIsCodeFenceIncomplete } from 'streamdown'
+import { isSafeDiagramSvg } from './diagram-safety'
+import { withoutDiagramHoverTitles } from './diagram-hover'
 
 type DiagramResult = {
   source: string
@@ -45,7 +47,15 @@ export default function AssistantDiagram({ source }: { source: string }) {
           .render(`velin-diagram-${id}`, source)
       })
       .then((rendered) => {
-        if (active && rendered) setResult({ source, svg: rendered.svg })
+        if (!active || !rendered) return
+        if (!isSafeDiagramSvg(rendered.svg)) {
+          setResult({ source, failed: true })
+          return
+        }
+        const svg = withoutDiagramHoverTitles(rendered.svg)
+        setResult(
+          isSafeDiagramSvg(svg) ? { source, svg } : { source, failed: true },
+        )
       })
       .catch(() => {
         if (active) setResult({ source, failed: true })
@@ -64,7 +74,7 @@ export default function AssistantDiagram({ source }: { source: string }) {
           className="markdown-diagram-canvas"
           role="img"
           aria-label="根据回复内容生成的图表"
-          // Mermaid 在 strict 模式下生成并清理 SVG，不直接注入模型提供的 HTML。
+          // Mermaid strict 清理 + isSafeDiagramSvg 拒绝式检查 + CSP 三层防护。
           dangerouslySetInnerHTML={{ __html: current.svg }}
         />
       ) : (

@@ -10,12 +10,14 @@ import {
 } from './PreferenceSettings'
 
 function SettingsView({
+  isActive = true,
   activeSection,
   appearanceMode,
   authUser,
   edgeRevealEnabled,
   fontScale,
   sendOnEnter,
+  systemInstruction,
   onAppearanceModeChange,
   onUploadAvatar,
   onChangeDisplayName,
@@ -24,8 +26,11 @@ function SettingsView({
   onOpenSecuritySettings,
   onSignIn,
   onSendOnEnterChange,
+  onSystemInstructionChange,
   onSignOut,
-}: Omit<SettingsViewProps, 'onBack' | 'onSectionChange'>) {
+}: Omit<SettingsViewProps, 'onBack' | 'onSectionChange'> & {
+  isActive?: boolean
+}) {
   let content: ReactNode
 
   if (activeSection === 'account') {
@@ -53,7 +58,9 @@ function SettingsView({
     content = (
       <ChatSettings
         sendOnEnter={sendOnEnter}
+        systemInstruction={systemInstruction}
         onSendOnEnterChange={onSendOnEnterChange}
+        onSystemInstructionChange={onSystemInstructionChange}
       />
     )
   } else if (activeSection === 'memory') {
@@ -61,6 +68,7 @@ function SettingsView({
       <MemorySettings
         key={authUser?.id ?? 'anonymous'}
         accountId={authUser?.id ?? null}
+        isActive={isActive}
       />
     )
   } else if (activeSection === 'about') {
