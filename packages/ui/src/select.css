@@ -1,0 +1,59 @@
+.field-input.select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  text-align: start;
+  cursor: pointer;
+}
+.select-value {
+  flex: 1;
+  min-width: 0;
+}
+.select-chevron,
+.select-indicator {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+.select-chevron {
+  color: var(--color-secondary);
+}
+.select-chevron svg,
+.select-indicator svg,
+.select-scroll svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+.select-trigger:disabled {
+  cursor: default;
+}
+.select-trigger[data-state='open'] {
+  border-color: var(--color-blue);
+}
+.select-menu {
+  z-index: 1200;
+  width: var(--radix-select-trigger-width);
+  max-width: calc(100vw - var(--space-6) * 2);
+  max-height: min(var(--radix-select-content-available-height), 24rem);
+  overflow: hidden;
+}
+.select-item {
+  position: relative;
+  justify-content: space-between;
+  user-select: none;
+}
+.select-item > span:first-child {
+  min-width: 0;
+  flex: 1;
+}
+.select-indicator {
+  color: var(--color-ink);
+}
+.select-scroll {
+  display: grid;
+  min-height: var(--control-button-compact);
+  place-items: center;
+  color: var(--color-secondary);
+  background: var(--color-surface);
+}

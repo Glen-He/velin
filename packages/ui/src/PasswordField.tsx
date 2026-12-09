@@ -1,6 +1,9 @@
 'use client'
 
-import { Eye, EyeOff } from 'lucide-react'
+import {
+  ShowPasswordIcon as Eye,
+  HidePasswordIcon as EyeOff,
+} from './icons/index'
 import { useState } from 'react'
 import type { InputHTMLAttributes, Ref } from 'react'
 

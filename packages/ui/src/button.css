@@ -67,24 +67,15 @@
   .pill-button[data-variant='outline']:hover:not(:disabled) {
     background: var(--color-control-hover);
   }
-  .pill-button[data-variant='outline']:hover:not(:disabled) {
-    border-color: var(--color-border-hover);
-  }
-  .pill-button[data-variant='secondary']:hover:not(:disabled) {
-    border-color: var(--utility-button-hover-border, transparent);
-  }
   .pill-button[data-variant='accent']:hover:not(:disabled) {
     background: var(--color-blue);
   }
   .pill-button[data-variant='danger']:hover:not(:disabled) {
-    background: color-mix(
-      in srgb,
-      var(--color-danger-soft) 85%,
-      var(--color-danger-fill)
-    );
+    background: var(--color-danger-soft-hover);
+    color: var(--color-danger-text-hover);
   }
   .pill-button[data-variant='danger-primary']:hover:not(:disabled) {
-    background: var(--color-danger-fill);
+    background: var(--color-danger-fill-hover);
   }
 }
 .pill-button:active:not(:disabled) {

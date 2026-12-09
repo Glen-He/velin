@@ -7,8 +7,8 @@
   min-height: var(--control-button-compact);
   padding: var(--space-3) var(--space-4);
   border: 0;
-  border-radius: var(--surface-radius-control);
-  corner-shape: var(--surface-corner-shape);
+  border-radius: var(--radius-pill);
+  corner-shape: round;
   background: transparent;
   color: var(--color-blue-text);
   font: inherit;

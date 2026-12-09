@@ -90,18 +90,37 @@
   --icon-sidebar-action: var(--icon-sm);
   --icon-chat-action: var(--icon-xs);
   --icon-slot-field: 22px;
+  /* 图标线宽按六类视觉角色定义（24 视框单位；渲染像素 = 单位 × 渲染尺寸 ÷ 24）。 */
+  --icon-stroke-tiny: 2.15;
+  --icon-stroke-micro: 1.95;
+  --icon-stroke-compact: 1.85;
+  --icon-stroke: 1.8;
+  --icon-stroke-dense: 1.62;
+  --icon-stroke-medium: 1.75;
+  --icon-stroke-display: 1.55;
+  --icon-stroke-emphasis: 2.05;
   --control-icon-compact: 28px;
   --control-icon-default: 36px;
   --control-provider: 42px;
-  --control-field-height: 44px;
+  --control-field-min-height: 44px;
+  --control-field-inset-block: var(--space-5);
+  --control-field-height: max(
+    var(--control-field-min-height),
+    calc(
+      var(--type-input) * var(--line-height-body) +
+        var(--control-field-inset-block) * 2
+    )
+  );
   --control-submit-height: 42px;
   --control-button-compact: 32px;
   --control-touch-target: 44px;
   --button-height: var(--control-button-compact);
   --button-height-regular: var(--control-submit-height);
   --button-font-size: var(--type-caption);
+  /* 分割线只允许两种厚度：常规线 1px，引用／缩进强调线 2px。 */
   --line-width-panel: 1px;
   --line-width-divider: 1px;
+  --line-width-emphasis: 2px;
   --line-width-control: 1px;
   --line-width-focus: 2px;
   --panel-row-height: 68px;
@@ -139,6 +158,8 @@
   --web-radius-card: 16px;
   --web-radius-field: 12px;
   --web-radius-control: 8px;
+  --web-control-field-min-height: 40px;
+  --web-control-field-inset-block: var(--space-3);
   --surface-corner-shape: round;
   --surface-radius-card: var(--web-radius-card);
   --surface-radius-field: var(--web-radius-field);

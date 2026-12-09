@@ -62,6 +62,34 @@
 .panel-row-control .pill-button {
   flex: none;
 }
+.panel-navigation-row {
+  padding: 0;
+  gap: 0;
+}
+.panel-row-navigation {
+  align-self: stretch;
+  justify-content: center;
+  padding: var(--panel-row-padding) var(--panel-row-gutter);
+  color: var(--color-ink);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-duration-feedback)
+    var(--motion-ease-feedback);
+}
+.panel-row-navigation:hover:not(:disabled) {
+  background: var(--color-control-hover);
+}
+.panel-row-navigation:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
+.panel-row-navigation:disabled {
+  cursor: default;
+}
+.panel-navigation-row > .panel-row-control {
+  margin-right: var(--panel-row-gutter);
+}
 .account-identity-row .panel-row-title {
   font-weight: var(--weight-semibold);
 }
@@ -111,6 +139,7 @@
 .account-avatar-overlay svg {
   width: var(--icon-xs);
   height: var(--icon-xs);
+  stroke-width: var(--icon-stroke-compact);
 }
 @media (hover: hover) {
   .account-avatar-edit:hover .account-avatar-overlay {
@@ -139,6 +168,7 @@
 .panel-icon-action svg {
   width: var(--icon-xs);
   height: var(--icon-xs);
+  stroke-width: var(--icon-stroke-compact);
 }
 @media (hover: hover) {
   .panel-icon-action:hover:not(:disabled) {

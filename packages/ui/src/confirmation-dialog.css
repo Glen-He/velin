@@ -12,6 +12,7 @@
   width: min(100%, var(--dialog-width-edit));
   min-width: 0;
   padding: var(--space-9);
+  border: var(--line-width-panel) solid var(--color-border-subtle);
   border-radius: var(--surface-radius-card);
   corner-shape: var(--surface-corner-shape);
   background: var(--color-surface);
@@ -20,12 +21,7 @@
   animation: surface-reveal var(--motion-duration-overlay)
     var(--motion-ease-standard);
 }
-.confirmation-title {
-  margin: 0 0 var(--space-7);
-  font-size: var(--type-subtitle);
-  font-weight: var(--weight-semibold);
-  line-height: var(--line-height-tight);
-}
+
 .confirmation-description {
   margin: 0;
   font-size: var(--type-body);

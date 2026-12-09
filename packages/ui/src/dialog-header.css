@@ -1,0 +1,17 @@
+.dialog-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-7);
+  margin-bottom: var(--space-7);
+  min-width: 0;
+}
+.dialog-heading h2 {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-ink);
+  font-size: var(--type-subtitle);
+  font-weight: var(--weight-semibold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+}

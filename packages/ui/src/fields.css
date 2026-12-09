@@ -3,7 +3,7 @@
   --field-stroke: var(--line-width-control);
   --field-inset-start: var(--space-row);
   --field-inset-end: var(--space-row);
-  --field-inset-block: var(--space-5);
+  --field-inset-block: var(--control-field-inset-block);
   --field-border-color: var(--color-border-control);
   --field-focus-color: var(--color-blue);
   display: block;
@@ -47,6 +47,10 @@
 .field-input::placeholder {
   color: var(--color-secondary);
 }
+.field-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
 .field-input.field-textarea {
   height: auto;
   min-height: calc(var(--control-field-height) * 2.5);
@@ -68,6 +72,10 @@
   box-shadow: none;
 }
 .field-search input {
+  appearance: none;
+}
+.field-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
   appearance: none;
 }
 @media (prefers-reduced-motion: reduce) {

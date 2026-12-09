@@ -27,6 +27,7 @@ export function useDisplayNameEdit(
       setError('用户名需为 1–32 个可见字符。')
       return
     }
+    if (name === initialName.trim()) return
     busy.current = true
     setIsSaving(true)
     setError(null)
@@ -48,7 +49,10 @@ export function useDisplayNameEdit(
     isSaving,
     save,
     characterCount: [...draft.trim()].length,
-    canSave: !isSaving && draft.trim() !== initialName.trim(),
+    canSave:
+      !isSaving &&
+      isValidDisplayName(draft.trim()) &&
+      draft.trim() !== initialName.trim(),
     changeDraft(value: string) {
       setDraft(value)
       setError(null)

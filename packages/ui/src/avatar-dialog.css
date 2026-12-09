@@ -58,6 +58,7 @@
 .avatar-task-camera svg {
   width: var(--icon-xl);
   height: var(--icon-xl);
+  stroke-width: var(--icon-stroke-display);
 }
 .avatar-task-avatar-button:hover .avatar-task-camera,
 .avatar-task-avatar-button:focus-visible .avatar-task-camera {

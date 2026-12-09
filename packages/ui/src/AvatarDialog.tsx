@@ -1,10 +1,11 @@
 'use client'
 
 import { ActionGroup, Button } from './Button'
-import { Camera } from 'lucide-react'
+import { UpdateAvatarIcon as Camera } from './icons/index'
 import type { ReactNode } from 'react'
 import Cropper from 'react-easy-crop'
 import 'react-easy-crop/react-easy-crop.css'
+import { DialogHeader } from './DialogHeader'
 import { Modal } from './Modal'
 import { useAvatarCrop } from './useAvatarCrop'
 import './confirmation-dialog.css'
@@ -49,7 +50,7 @@ export function AvatarDialog({
           className="confirmation-card avatar-task"
           onPointerDown={(event) => event.stopPropagation()}
         >
-          <h2 className="confirmation-title">{title}</h2>
+          <DialogHeader title={title} onClose={onClose} />
           {isCropStage ? (
             <div className="avatar-task-crop-body">
               <div className="avatar-task-crop-area">

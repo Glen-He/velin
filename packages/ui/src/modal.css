@@ -3,7 +3,6 @@
      由容器决定视觉，不让管理、重试等辅助动作的调用方各自猜测场景。 */
   --utility-button-fill: transparent;
   --utility-button-border: var(--color-border-control);
-  --utility-button-hover-border: var(--color-border-hover);
   position: fixed;
   inset: 0;
   width: 100%;
@@ -29,5 +28,6 @@
 .velin-modal-root > .card-dialog-scrim {
   position: relative;
   inset: auto;
+  z-index: 0;
   min-height: 100%;
 }

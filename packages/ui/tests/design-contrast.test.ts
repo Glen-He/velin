@@ -24,14 +24,28 @@ function luminance(hex: string) {
   return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722
 }
 
+function resolveColor(tokens: Record<string, string>, name: string): string {
+  const value = tokens[`--${name}`]
+  assert.ok(value, name)
+  const referenced = value.match(/^var\((--[\w-]+)\)$/)?.[1]
+  return referenced ? resolveColor(tokens, referenced.slice(2)) : value
+}
+
+function contrastRatio(
+  tokens: Record<string, string>,
+  foreground: string,
+  background: string,
+) {
+  const [low, high] = [
+    luminance(resolveColor(tokens, foreground)),
+    luminance(resolveColor(tokens, background)),
+  ].sort((a, b) => a - b)
+  return (high + 0.05) / (low + 0.05)
+}
+
 test('neutral, link and primary text satisfy 4.5:1 on their intended surfaces', () => {
   for (const theme of ['light', 'dark']) {
     const tokens = { ...blocks[0], ...(theme === 'dark' ? blocks[1] : {}) }
-    function color(name: string): string {
-      const value = tokens[`--${name}`]
-      assert.ok(value, name)
-      return value.startsWith('var(') ? color(value.slice(6, -1)) : value
-    }
     const pairs = [
       ['color-ink', 'color-canvas'],
       ['color-ink', 'color-surface'],
@@ -45,11 +59,7 @@ test('neutral, link and primary text satisfy 4.5:1 on their intended surfaces', 
       ['color-success-text', 'color-surface'],
     ]
     for (const [foreground, background] of pairs) {
-      const [low, high] = [
-        luminance(color(foreground)),
-        luminance(color(background)),
-      ].sort((a, b) => a - b)
-      const ratio = (high + 0.05) / (low + 0.05)
+      const ratio = contrastRatio(tokens, foreground, background)
       assert.ok(ratio >= 4.5, `${theme} ${foreground}/${background}: ${ratio}`)
     }
   }
@@ -76,15 +86,72 @@ test('danger icon hover pairs danger foreground and background without overridin
   )
 })
 
-test('default danger roles use the Apple system red without darkening', () => {
+test('danger roles separate accent, text and fill', () => {
   assert.equal(blocks[0]['--color-danger'], '#ff383c')
+  assert.equal(blocks[0]['--color-danger-text'], '#dc142b')
+  assert.equal(blocks[0]['--color-danger-fill'], '#e9152d')
   assert.equal(blocks[0]['--palette-dark-color-danger'], '#ff4245')
-  assert.equal(blocks[0]['--color-danger-text'], 'var(--color-danger)')
-  assert.equal(blocks[0]['--color-danger-fill'], 'var(--color-danger)')
-  assert.equal(
-    blocks[0]['--palette-dark-color-danger-text'],
-    'var(--palette-dark-color-danger)',
+  assert.equal(blocks[0]['--palette-dark-color-danger-text'], '#ff6165')
+  assert.equal(blocks[0]['--palette-dark-color-danger-fill'], '#e9152d')
+  for (const block of [blocks[1], blocks[2]]) {
+    assert.equal(
+      block['--color-danger-fill'],
+      'var(--palette-dark-color-danger-fill)',
+    )
+  }
+})
+
+test('default danger text and fills satisfy 4.5:1 on actual surfaces', () => {
+  for (const theme of ['light', 'dark']) {
+    const tokens = { ...blocks[0], ...(theme === 'dark' ? blocks[1] : {}) }
+    for (const surface of [
+      'color-canvas',
+      'color-surface',
+      'color-sidebar',
+      'color-sunken',
+      'color-danger-soft',
+    ]) {
+      const ratio = contrastRatio(tokens, 'color-danger-text', surface)
+      assert.ok(ratio >= 4.5, `${theme} color-danger-text/${surface}: ${ratio}`)
+    }
+    const fill = contrastRatio(tokens, 'color-on-accent', 'color-danger-fill')
+    assert.ok(fill >= 4.5, `${theme} color-on-accent/danger-fill: ${fill}`)
+  }
+})
+
+test('danger button hover keeps an accessible text surface', () => {
+  const buttonCss = readFileSync(
+    new URL('../src/button.css', import.meta.url),
+    'utf8',
   )
+  const hover = buttonCss.match(
+    /\.pill-button\[data-variant='danger'\]:hover:not\(:disabled\)\s*\{([^}]+)\}/,
+  )?.[1]
+  assert.ok(hover, 'danger button hover rule')
+  assert.match(hover, /background:\s*var\(--color-danger-soft-hover\);/)
+  assert.match(hover, /color:\s*var\(--color-danger-text-hover\);/)
+  assert.doesNotMatch(hover, /border-color|color-mix/)
+})
+
+test('danger hover text and fills satisfy contrast in both themes', () => {
+  for (const theme of ['light', 'dark']) {
+    const tokens = { ...blocks[0], ...(theme === 'dark' ? blocks[1] : {}) }
+    for (const [foreground, background] of [
+      ['color-danger-text-hover', 'color-danger-soft-hover'],
+      ['color-on-accent', 'color-danger-fill-hover'],
+    ]) {
+      const ratio = contrastRatio(tokens, foreground, background)
+      assert.ok(ratio >= 4.5, `${theme} ${foreground}/${background}: ${ratio}`)
+    }
+    assert.notEqual(
+      resolveColor(tokens, 'color-danger-soft'),
+      resolveColor(tokens, 'color-danger-soft-hover'),
+    )
+    assert.notEqual(
+      resolveColor(tokens, 'color-danger-fill'),
+      resolveColor(tokens, 'color-danger-fill-hover'),
+    )
+  }
 })
 
 test('enhanced contrast danger roles satisfy 4.5:1 on actual surfaces', () => {
@@ -100,21 +167,14 @@ test('enhanced contrast danger roles satisfy 4.5:1 on actual surfaces', () => {
       ...blocks[3],
       ...(theme === 'dark' ? blocks[4] : {}),
     }
-    function color(name: string): string {
-      const value = tokens[`--${name}`]
-      assert.ok(value, name)
-      return value.startsWith('var(') ? color(value.slice(6, -1)) : value
-    }
     for (const [foreground, background] of [
       ['color-danger-text', 'color-danger-soft'],
       ['color-danger-text', 'color-surface'],
+      ['color-danger-text-hover', 'color-danger-soft-hover'],
       ['color-on-accent', 'color-danger-fill'],
+      ['color-on-accent', 'color-danger-fill-hover'],
     ]) {
-      const [low, high] = [
-        luminance(color(foreground)),
-        luminance(color(background)),
-      ].sort((a, b) => a - b)
-      const ratio = (high + 0.05) / (low + 0.05)
+      const ratio = contrastRatio(tokens, foreground, background)
       assert.ok(ratio >= 4.5, `${theme} ${foreground}/${background}: ${ratio}`)
     }
   }

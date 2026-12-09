@@ -4,6 +4,7 @@ import { ActionGroup, Button } from './Button'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { errorMessage } from '@velin/contracts/error-copy'
+import { DialogHeader } from './DialogHeader'
 import { Modal } from './Modal'
 import './confirmation-dialog.css'
 
@@ -60,7 +61,7 @@ export function ConfirmationDialog({
           className="confirmation-card"
           onPointerDown={(event) => event.stopPropagation()}
         >
-          <h2 className="confirmation-title">{title}</h2>
+          <DialogHeader title={title} onClose={onClose} />
           <p className="confirmation-description" id={descriptionId}>
             {children}
           </p>

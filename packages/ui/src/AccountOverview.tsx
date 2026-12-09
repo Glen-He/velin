@@ -1,7 +1,7 @@
 'use client'
 
 import { TruncatedText } from './TruncatedText'
-import { Camera, Pencil } from 'lucide-react'
+import { UpdateAvatarIcon as Camera } from './icons/index'
 import type { ReactNode } from 'react'
 import { Button, ButtonLink } from './Button'
 import { PanelCard, PanelGroup, PanelRow } from './Panel'
@@ -70,14 +70,14 @@ export function AccountOverview({
             </div>
           </div>
           <PanelRow title="用户名" description={name}>
-            <button
-              className="panel-icon-action"
-              aria-label="编辑用户名"
-              type="button"
+            <Button
+              variant="secondary"
+              sizeLabel="修改名称"
+              aria-label="修改用户名"
               onClick={onEditName}
             >
-              <Pencil aria-hidden="true" />
-            </button>
+              修改
+            </Button>
           </PanelRow>
         </PanelCard>
       </PanelGroup>

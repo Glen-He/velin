@@ -1,0 +1,21 @@
+/* 由 pnpm icons:sync 生成；来源、尺寸与线宽档位在 catalog.ts 中维护。 */
+:where(svg.lucide) {
+  stroke-width: var(--icon-stroke);
+}
+
+/* 密集图标在常规导航与菜单档使用略细一档，避免内部线条粘连；使用 :where 保证显式角色档位（tiny/micro/compact/medium/display/emphasis）可干净覆盖。 */
+:where(
+  svg.lucide-file-text,
+  svg.lucide-image,
+  svg.lucide-panel-left-close,
+  svg.lucide-panel-left-open,
+  svg.lucide-table,
+  svg.lucide-building-2,
+  svg.lucide-message-square-text,
+  svg.lucide-brain,
+  svg.lucide-scroll-text,
+  svg.lucide-book-up,
+  svg.lucide-quote
+) {
+  stroke-width: var(--icon-stroke-dense);
+}

@@ -1,7 +1,8 @@
 'use client'
 
 import { ActionGroup, Button } from './Button'
-import { useId } from 'react'
+import { useId, useRef } from 'react'
+import { DialogHeader } from './DialogHeader'
 import { Modal } from './Modal'
 import { useDisplayNameEdit } from './useDisplayNameEdit'
 import './confirmation-dialog.css'
@@ -16,19 +17,39 @@ export function DisplayNameDialog({
 }) {
   const editor = useDisplayNameEdit(initialName, onSave, onClose)
   const feedbackId = useId()
+  const composing = useRef(false)
   return (
     <Modal label="用户名" onClose={onClose}>
       <div className="confirmation-scrim" onPointerDown={onClose}>
         <form
           className="confirmation-card"
           noValidate
+          onCompositionStart={() => {
+            composing.current = true
+          }}
+          onCompositionEnd={() => {
+            composing.current = false
+          }}
+          onKeyDown={(event) => {
+            // 组词确认和取消交给输入法，不能触发表单提交或关闭弹窗。
+            if (
+              (event.key === 'Enter' || event.key === 'Escape') &&
+              (composing.current ||
+                event.nativeEvent.isComposing ||
+                event.nativeEvent.keyCode === 229)
+            ) {
+              event.preventDefault()
+              event.stopPropagation()
+            }
+          }}
           onPointerDown={(event) => event.stopPropagation()}
           onSubmit={(event) => {
             event.preventDefault()
+            if (composing.current) return
             void editor.save()
           }}
         >
-          <h2 className="confirmation-title">用户名</h2>
+          <DialogHeader title="用户名" onClose={onClose} />
           <input
             className="field-input"
             type="text"
@@ -55,7 +76,7 @@ export function DisplayNameDialog({
             </Button>
             <Button
               variant="primary"
-              sizeLabel="保存"
+              sizeLabel="保存修改"
               type="submit"
               disabled={!editor.canSave}
             >

@@ -29,11 +29,14 @@
   --color-accent-fill: #0066cc;
   --color-blue-text: #0866d8;
   --color-blue-soft: #eef6ff;
-  /* 常态使用 Apple HIG 默认系统红，两端共用；增强对比度时单独适配。 */
+  /* 危险色按职责拆分：图标与边框保留鲜艳系统红，文字与白字填充默认满足 4.5:1。 */
   --color-danger: #ff383c;
-  --color-danger-text: var(--color-danger);
-  --color-danger-fill: var(--color-danger);
+  --color-danger-text: #dc142b;
+  --color-danger-text-hover: #c30f25;
+  --color-danger-fill: #e9152d;
+  --color-danger-fill-hover: #cf1026;
   --color-danger-soft: #fff0ee;
+  --color-danger-soft-hover: #ffe3df;
   --color-success: #248a3d;
   --color-success-text: #126c2e;
   --palette-dark-color-canvas: #191a1e;
@@ -53,8 +56,12 @@
   --palette-dark-color-blue-text: #82b8ff;
   --palette-dark-color-blue-soft: #172a42;
   --palette-dark-color-danger: #ff4245;
-  --palette-dark-color-danger-text: var(--palette-dark-color-danger);
+  --palette-dark-color-danger-text: #ff6165;
+  --palette-dark-color-danger-text-hover: #ff7478;
+  --palette-dark-color-danger-fill: #e9152d;
+  --palette-dark-color-danger-fill-hover: #cf1026;
   --palette-dark-color-danger-soft: #3c2525;
+  --palette-dark-color-danger-soft-hover: #4b2929;
   --palette-dark-color-success: #7ee29a;
   --palette-dark-color-success-text: #7ee29a;
   --palette-dark-color-focus: rgb(255 255 255 / 0.4);
@@ -81,7 +88,11 @@
   --color-blue-soft: var(--palette-dark-color-blue-soft);
   --color-danger: var(--palette-dark-color-danger);
   --color-danger-text: var(--palette-dark-color-danger-text);
+  --color-danger-text-hover: var(--palette-dark-color-danger-text-hover);
+  --color-danger-fill: var(--palette-dark-color-danger-fill);
+  --color-danger-fill-hover: var(--palette-dark-color-danger-fill-hover);
   --color-danger-soft: var(--palette-dark-color-danger-soft);
+  --color-danger-soft-hover: var(--palette-dark-color-danger-soft-hover);
   --color-success: var(--palette-dark-color-success);
   --color-success-text: var(--palette-dark-color-success-text);
   --color-focus: var(--palette-dark-color-focus);
@@ -109,7 +120,11 @@
     --color-blue-soft: var(--palette-dark-color-blue-soft);
     --color-danger: var(--palette-dark-color-danger);
     --color-danger-text: var(--palette-dark-color-danger-text);
+    --color-danger-text-hover: var(--palette-dark-color-danger-text-hover);
+    --color-danger-fill: var(--palette-dark-color-danger-fill);
+    --color-danger-fill-hover: var(--palette-dark-color-danger-fill-hover);
     --color-danger-soft: var(--palette-dark-color-danger-soft);
+    --color-danger-soft-hover: var(--palette-dark-color-danger-soft-hover);
     --color-success: var(--palette-dark-color-success);
     --color-success-text: var(--palette-dark-color-success-text);
     --color-focus: var(--palette-dark-color-focus);
@@ -119,15 +134,23 @@
 
 @media (prefers-contrast: more) {
   :root {
-    --color-danger-text: #dc142b;
-    --color-danger-fill: #e9152d;
+    --color-danger-text: #b3122a;
+    --color-danger-text-hover: var(--color-danger-text);
+    --color-danger-fill: #c60f24;
+    --color-danger-fill-hover: #b00d21;
   }
   :root[data-theme='dark'] {
-    --color-danger-text: #ff6165;
+    --color-danger-text: #ff7a7d;
+    --color-danger-text-hover: var(--color-danger-text);
+    --color-danger-fill: var(--palette-dark-color-danger-fill);
+    --color-danger-fill-hover: var(--palette-dark-color-danger-fill-hover);
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme='light']) {
-      --color-danger-text: #ff6165;
+      --color-danger-text: #ff7a7d;
+      --color-danger-text-hover: var(--color-danger-text);
+      --color-danger-fill: var(--palette-dark-color-danger-fill);
+      --color-danger-fill-hover: var(--palette-dark-color-danger-fill-hover);
     }
   }
 }
