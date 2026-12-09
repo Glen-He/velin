@@ -1,4 +1,5 @@
 @import '@velin/ui/tokens.css';
+@import '@velin/ui/icons.css';
 @import '../styles/base.css';
 @import '../styles/auth.css';
 @import '../styles/security.css';

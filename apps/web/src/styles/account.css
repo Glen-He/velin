@@ -1,3 +1,16 @@
+.account-session-error {
+  display: grid;
+  gap: var(--space-row);
+  padding: var(--panel-row-padding) var(--panel-row-gutter);
+}
+.account-session-error-message {
+  margin: 0;
+  color: var(--color-danger-text);
+  font-size: var(--type-body);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+
 .sessions-loading {
   margin: var(--space-2) 0;
   color: var(--color-secondary);
@@ -17,6 +30,7 @@
 .session-icon svg {
   width: var(--icon-lg);
   height: var(--icon-lg);
+  stroke-width: var(--icon-stroke-medium);
 }
 
 .session-copy {
@@ -33,6 +47,11 @@
   gap: var(--space-4);
 }
 
+.session-name > .truncated-text {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
 .session-name {
   color: var(--color-ink);
   font-size: var(--type-body);
@@ -41,6 +60,8 @@
 }
 
 .session-current-badge {
+  flex: none;
+  white-space: nowrap;
   position: relative;
   top: 0.5px;
   padding: var(--space-1) var(--space-4);
@@ -50,6 +71,14 @@
   font-size: var(--type-micro);
   font-weight: var(--weight-medium);
   line-height: 1.2;
+}
+
+.account-inline-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
 }
 
 .session-meta {

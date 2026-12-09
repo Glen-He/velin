@@ -10,6 +10,7 @@ export function securityRequestGuard(
     .get('content-type')
     ?.split(';', 1)[0]
     .trim()
+    .toLowerCase()
   if (
     !origin ||
     !trustedOrigins.includes(origin) ||

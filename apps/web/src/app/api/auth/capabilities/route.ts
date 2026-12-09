@@ -5,6 +5,7 @@ const handler = withApiBoundary(async () => {
   const { config } = await import('@/lib/config')
   return Response.json({
     google: config.google !== null,
+    registration: config.registrationMode,
     passkey: true,
     emailOtp: true,
     password: true,

@@ -3,11 +3,15 @@ import 'server-only'
 import { avatarLimits } from '@velin/contracts/policy'
 import { isAvatarJpeg } from '@velin/contracts/avatar'
 import { createHash } from 'node:crypto'
-import { jsonResponse } from './http/response'
+import { jsonResponse, rateLimitedResponse } from './http/response'
+import { createRequestLimiter } from './http/rate-limit'
 import { auth } from './auth/server'
+import { isSessionActive } from './auth/account-access'
 import { config } from './config'
 import { databasePool } from './database/connection'
 import { logger } from './logging'
+
+const avatarUploadLimit = createRequestLimiter(databasePool)
 
 // Better Auth 的用户 ID 是 32 位随机串，不是 UUID。
 const authUserIdPattern = /^[A-Za-z0-9_-]{16,64}$/
@@ -24,11 +28,26 @@ export async function uploadAvatar(request: Request) {
   const session = await auth.api.getSession({
     headers: request.headers,
   })
-  if (!session) {
+  if (
+    !session ||
+    !(await isSessionActive(session.user.id, session.session.id))
+  ) {
     return jsonResponse({ message: '请先登录后再上传头像。' }, 401)
   }
 
-  const declaredLength = Number(request.headers.get('content-length') ?? '0')
+  const quota = await avatarUploadLimit(`avatar:upload:${session.user.id}`, {
+    max: 20,
+    windowMs: 60_000,
+  })
+  if (!quota.allowed) {
+    return rateLimitedResponse(
+      quota.retryAfterSeconds,
+      '头像更新过于频繁，请稍后重试。',
+    )
+  }
+
+  const rawLength = request.headers.get('content-length')
+  const declaredLength = rawLength === null ? null : Number(rawLength)
   const contentType = request.headers
     .get('content-type')
     ?.split(';', 1)[0]
@@ -36,9 +55,10 @@ export async function uploadAvatar(request: Request) {
     .toLowerCase()
 
   if (
-    !Number.isInteger(declaredLength) ||
-    declaredLength <= 0 ||
-    declaredLength > avatarLimits.uploadBytes ||
+    (declaredLength !== null &&
+      (!Number.isInteger(declaredLength) ||
+        declaredLength <= 0 ||
+        declaredLength > avatarLimits.uploadBytes)) ||
     contentType !== 'image/jpeg'
   ) {
     return jsonResponse({ message: '头像必须是 512KB 以内的 JPEG 图片。' }, 400)
@@ -46,7 +66,10 @@ export async function uploadAvatar(request: Request) {
 
   const bytes = Buffer.from(await request.arrayBuffer())
   const hasJpegSignature =
-    bytes.length === declaredLength && isAvatarJpeg(bytes)
+    bytes.length > 0 &&
+    bytes.length <= avatarLimits.uploadBytes &&
+    (declaredLength === null || bytes.length === declaredLength) &&
+    isAvatarJpeg(bytes)
 
   if (!hasJpegSignature) {
     return jsonResponse({ message: '头像必须是 512KB 以内的 JPEG 图片。' }, 400)
@@ -86,6 +109,18 @@ export async function readAvatar(request: Request, userId: string) {
     return jsonResponse({ message: '头像不存在。' }, 404)
   }
 
+  // 头像只对本人可见；用 404 避免向其他账号确认某个用户是否存在头像。
+  const session = await auth.api.getSession({ headers: request.headers })
+  if (
+    !session ||
+    !(await isSessionActive(session.user.id, session.session.id))
+  ) {
+    return jsonResponse({ message: '请先登录后再查看头像。' }, 401)
+  }
+  if (session.user.id !== userId) {
+    return jsonResponse({ message: '头像不存在。' }, 404)
+  }
+
   try {
     const result = await databasePool.query<{
       contentType: string
@@ -103,7 +138,9 @@ export async function readAvatar(request: Request, userId: string) {
     const etag = `"${createHash('sha256').update(bytes).digest('hex')}"`
     const headers = {
       'Content-Type': row.contentType,
-      'Cache-Control': 'public, max-age=0, must-revalidate',
+      'X-Content-Type-Options': 'nosniff',
+      // 读取需要登录，不能进入共享缓存；浏览器仍可按 ETag 重新验证。
+      'Cache-Control': 'private, max-age=0, must-revalidate',
       ETag: etag,
     }
     if (request.headers.get('if-none-match') === etag) {

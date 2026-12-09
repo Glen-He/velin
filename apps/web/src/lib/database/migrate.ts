@@ -16,5 +16,9 @@ await runner({
   direction,
   count: direction === 'down' ? 1 : undefined,
   migrationsTable: 'velin_migrations',
-  migrationLoaderStrategies: [{ extensions: ['.sql'], loader: 'sql' }],
+  singleTransaction: true,
+  migrationLoaderStrategies: [
+    { extensions: ['.sql'], loader: 'sql' },
+    { extensions: ['.ts'], loader: 'default' },
+  ],
 })

@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { verificationIntentSchema } from '@velin/contracts/security'
 import { isRecord } from '@velin/contracts/value'
 import { auth } from '../auth/server'
+import { isSessionActive } from '../auth/account-access'
 import { config } from '../config'
 import { readDevCode } from '../email'
 import { operationRequirements } from './operation-policy'
@@ -47,18 +48,23 @@ async function verifyCode(
 }
 
 const limiter = createVerificationLimiter(databasePool)
-export async function readSecurityRequirements(request: Request) {
+async function readActiveSession(request: Request) {
   const session = await auth.api.getSession({
     headers: request.headers,
   })
+  if (!session) return null
+  if (!(await isSessionActive(session.user.id, session.session.id))) return null
+  return session
+}
+
+export async function readSecurityRequirements(request: Request) {
+  const session = await readActiveSession(request)
   if (!session) return jsonResponse({ message: '请先登录。' }, 401)
   return jsonResponse({ requirements: operationRequirements })
 }
 
 export async function sendStepUpEmailCode(request: Request) {
-  const session = await auth.api.getSession({
-    headers: request.headers,
-  })
+  const session = await readActiveSession(request)
   if (!session) return jsonResponse({ message: '请先登录。' }, 401)
   if (config.isProduction) {
     const attempt = await limiter.attempt(session.user.id, 'send')
@@ -90,9 +96,7 @@ export async function sendStepUpEmailCode(request: Request) {
 }
 
 export async function verifyStepUpCode(request: Request) {
-  const session = await auth.api.getSession({
-    headers: request.headers,
-  })
+  const session = await readActiveSession(request)
   if (!session) return jsonResponse({ message: '请先登录。' }, 401)
   const parsed = stepUpBody.safeParse(await request.json().catch(() => null))
   if (!parsed.success) return jsonResponse({ message: '验证参数不完整。' }, 400)
@@ -145,9 +149,7 @@ export async function verifyStepUpCode(request: Request) {
 }
 
 export async function createPasskeyOptions(request: Request) {
-  const session = await auth.api.getSession({
-    headers: request.headers,
-  })
+  const session = await readActiveSession(request)
   if (!session) return jsonResponse({ message: '请先登录。' }, 401)
   if (config.isProduction) {
     const attempt = await limiter.attempt(session.user.id, 'passkey-options')
@@ -177,9 +179,7 @@ export async function createPasskeyOptions(request: Request) {
 }
 
 export async function verifyStepUpPasskey(request: Request) {
-  const session = await auth.api.getSession({
-    headers: request.headers,
-  })
+  const session = await readActiveSession(request)
   if (!session) return jsonResponse({ message: '请先登录。' }, 401)
   if (config.isProduction) {
     const attempt = await limiter.attempt(session.user.id, 'verify')
@@ -193,6 +193,11 @@ export async function verifyStepUpPasskey(request: Request) {
   const parsed = passkeyBody.safeParse(await request.json().catch(() => null))
   if (!parsed.success)
     return jsonResponse({ message: '缺少通行密钥断言或操作。' }, 400)
+  if (
+    !operationRequirements[parsed.data.operation].allowed.includes('passkey')
+  ) {
+    return jsonResponse({ message: '这次操作不支持通行密钥验证。' }, 400)
+  }
   const result = await callBetterAuth('/passkey/verify-authentication', {
     method: 'POST',
     cookie: request.headers.get('cookie') ?? '',

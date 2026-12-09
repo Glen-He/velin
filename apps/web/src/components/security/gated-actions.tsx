@@ -35,17 +35,9 @@ export function useGatedActions({
   const [loadError, setLoadError] = useState<string | null>(null)
   const pendingRequest = useRef<AbortSignal | null>(null)
   const scopeController = useRef<AbortController | null>(null)
-  const [scope, setScope] = useState(userId)
   const [opening, setOpening] = useState<GatedEntry | null>(null)
   const [entry, setEntry] = useState<GatedEntry | null>(null)
-  // 账号变化立即重置所属界面；外部请求由下方的账号生命周期取消。
-  if (scope !== userId) {
-    setScope(userId)
-    setSecurity(null)
-    setLoadError(null)
-    setOpening(null)
-    setEntry(null)
-  }
+  // 调用方按 userId 重挂载；账号变化时由新实例从空状态开始。
   useEffect(() => {
     const controller = new AbortController()
     scopeController.current = controller
@@ -86,7 +78,7 @@ export function useGatedActions({
 
   const requirement: OperationRequirement | null = entry
     ? entry.operation === 'changePassword'
-      ? null
+      ? (security?.requirements.changePasswordVerified ?? null)
       : (security?.requirements[entry.operation] ?? null)
     : null
 

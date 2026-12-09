@@ -263,15 +263,29 @@ test(
           image,
           new RegExp(`^/api/avatars/${first.userId}\\?v=\\d+$`),
         )
-        const avatar = await app.request(image)
+        assert.equal((await app.request(image)).status, 401)
+        assert.equal(
+          (
+            await app.request(image, {
+              headers: { cookie: otherUser.cookie },
+            })
+          ).status,
+          404,
+        )
+        const avatar = await app.request(image, {
+          headers: { cookie: first.cookie },
+        })
         assert.equal(avatar.status, 200)
         assert.equal(avatar.headers.get('content-type'), 'image/jpeg')
         assert.deepEqual(new Uint8Array(await avatar.arrayBuffer()), bytes)
         const etag = avatar.headers.get('etag')!
         assert.ok(etag)
         assert.equal(
-          (await app.request(image, { headers: { 'if-none-match': etag } }))
-            .status,
+          (
+            await app.request(image, {
+              headers: { cookie: first.cookie, 'if-none-match': etag },
+            })
+          ).status,
           304,
         )
         const changed = new Uint8Array([255, 216, 255, 224, 0, 2])
@@ -287,10 +301,11 @@ test(
           200,
         )
         const refreshed = await app.request(image, {
-          headers: { 'if-none-match': etag },
+          headers: { cookie: first.cookie, 'if-none-match': etag },
         })
         assert.equal(refreshed.status, 200)
         assert.notEqual(refreshed.headers.get('etag'), etag)
+        assert.match(refreshed.headers.get('cache-control')!, /private/)
         assert.match(refreshed.headers.get('cache-control')!, /must-revalidate/)
         assert.deepEqual(new Uint8Array(await refreshed.arrayBuffer()), changed)
         const row = await db.query('select image from "user" where id = $1', [

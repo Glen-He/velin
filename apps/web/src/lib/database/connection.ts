@@ -17,7 +17,7 @@ export const databasePool =
         return types.getTypeParser(oid, format)
       },
     },
-    max: 10,
+    max: config.databasePoolMax,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
     statement_timeout: 15_000,

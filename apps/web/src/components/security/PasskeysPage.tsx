@@ -2,10 +2,11 @@
 
 import { ButtonLink, Button } from '@velin/ui/Button.tsx'
 import { TruncatedText } from '@velin/ui/TruncatedText.tsx'
-import { ChevronLeft } from 'lucide-react'
+import { BackIcon as ChevronLeft } from '@velin/ui/icons/index.ts'
 import { useState } from 'react'
-import { authClient } from '../../lib/auth/client'
 import { LoadingState } from '../LoadingState'
+import { useAccountSession } from '../account/useAccountSession'
+import { AccountSessionUnavailable } from '../account/AccountSessionUnavailable'
 import { useGatedActions } from './gated-actions'
 import { usePasskeyList } from './usePasskeyList'
 
@@ -21,9 +22,21 @@ function formatAddedAt(value: string) {
   })
 }
 
-// 通行密钥管理：总览页只给状态和入口，具体每一个凭据实例在这一层增删。
+// 账号变化时按 userId 重挂载，清除卡片、策略与请求状态。
 export function PasskeysPage() {
-  const { data: session, isPending, refetch } = authClient.useSession()
+  const { data: session } = useAccountSession()
+  return <PasskeysPageContent key={session?.user.id ?? 'anonymous'} />
+}
+
+// 通行密钥管理：总览页只给状态和入口，具体每一个凭据实例在这一层增删。
+function PasskeysPageContent() {
+  const {
+    data: session,
+    state,
+    refetch,
+    retrySession,
+    retrying,
+  } = useAccountSession()
   const {
     passkeys,
     error: passkeyError,
@@ -38,13 +51,25 @@ export function PasskeysPage() {
     hasTwoFactor: Boolean(session?.user.twoFactorEnabled),
     onOpened: () => setFeedback(null),
     onCompleted: (_operation, message) => {
-      void Promise.all([refetch(), refreshPasskeys()])
       setFeedback(message ?? null)
+      void Promise.all([refetch(), refreshPasskeys()]).catch(() => {
+        setFeedback('操作已完成，但通行密钥状态刷新失败，请刷新页面重试。')
+      })
     },
   })
 
-  if (isPending) {
+  if (state === 'loading') {
     return <LoadingState label="正在读取通行密钥…" />
+  }
+
+  if (state === 'unavailable') {
+    return (
+      <AccountSessionUnavailable
+        title="通行密钥"
+        busy={retrying}
+        onRetry={() => void retrySession()}
+      />
+    )
   }
 
   if (!session) {
@@ -143,8 +168,10 @@ export function PasskeysPage() {
       </section>
 
       {passkeyError ? (
-        <p className="error-message" role="alert">
-          {passkeyError}{' '}
+        <div className="account-inline-error">
+          <p className="error-message" role="alert">
+            {passkeyError}
+          </p>
           <button
             className="text-action"
             type="button"
@@ -152,7 +179,7 @@ export function PasskeysPage() {
           >
             重试
           </button>
-        </p>
+        </div>
       ) : null}
       {dialog}
     </main>

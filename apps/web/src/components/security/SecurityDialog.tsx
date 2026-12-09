@@ -1,17 +1,19 @@
 import { Button, ActionGroup } from '@velin/ui/Button.tsx'
+import { copyFeedbackDurationMs } from '@velin/ui/clipboard-feedback.ts'
 import { Modal } from '@velin/ui/Modal.tsx'
+import { useEffect, useRef, useState } from 'react'
 import { PasswordField } from '@velin/ui/PasswordField.tsx'
 import { passwordPolicyMessage } from '@velin/contracts/policy'
 import {
-  ChevronLeft,
-  ChevronRight,
-  KeyRound,
-  Mail,
-  ScrollText,
-  Timer,
-  X,
-} from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+  BackIcon as ChevronLeft,
+  DisclosureRightIcon as ChevronRight,
+  CredentialIcon as KeyRound,
+  EmailIcon as Mail,
+  RecoveryCodeIcon as ScrollText,
+  VerificationTimerIcon as Timer,
+  CloseIcon as X,
+} from '@velin/ui/icons/index.ts'
+import type { IconComponent } from '@velin/ui/icons/index.ts'
 import { TotpQRCode } from './TotpQRCode'
 import type { useSendSlot } from './useSendSlot'
 import {
@@ -24,7 +26,7 @@ import { useSecurityFlow } from './useSecurityFlow'
 import type { SecurityDialogProps } from './useSecurityFlow'
 
 // 每个通道配一个语义图标，列表行靠它做视觉引导。
-const channelIcons: Record<StepUpChannel, LucideIcon> = {
+const channelIcons: Record<StepUpChannel, IconComponent> = {
   emailOtp: Mail,
   passkey: KeyRound,
   totp: Timer,
@@ -140,43 +142,46 @@ export function SecurityDialog({
       // 收件地址还没填时发送一并禁用，和推进按钮同一套规则。
       blocked?: boolean
     },
-  ) => (
-    <span className={send ? 'code-field has-send' : 'code-field'}>
-      <input
-        ref={codeRef}
-        className="field-input web-field"
-        autoComplete={channel === 'backupCode' ? 'off' : 'one-time-code'}
-        inputMode={channel === 'backupCode' ? 'text' : 'numeric'}
-        maxLength={channel === 'backupCode' ? 128 : 6}
-        required
-        value={value}
-        placeholder={label}
-        aria-label={label}
-        onChange={(event) => {
-          setValue(
-            channel === 'backupCode'
-              ? event.target.value.trim()
-              : event.target.value.replace(/\D/g, ''),
-          )
-          setMessage(null)
-        }}
-      />
-      {send ? (
-        <button
-          className="field-send"
-          type="button"
-          disabled={send.state.busy || Boolean(send.blocked)}
-          onClick={send.request}
-        >
-          {send.state.remaining > 0
-            ? '已发送'
-            : send.state.sent
-              ? '重发'
-              : '发送'}
-        </button>
-      ) : null}
-    </span>
-  )
+  ) => {
+    const isBackupCode = stage === 'verify' && channel === 'backupCode'
+    return (
+      <span className={send ? 'code-field has-send' : 'code-field'}>
+        <input
+          ref={codeRef}
+          className="field-input web-field"
+          autoComplete={isBackupCode ? 'off' : 'one-time-code'}
+          inputMode={isBackupCode ? 'text' : 'numeric'}
+          maxLength={isBackupCode ? 128 : 6}
+          required
+          value={value}
+          placeholder={label}
+          aria-label={label}
+          onChange={(event) => {
+            setValue(
+              isBackupCode
+                ? event.target.value.trim()
+                : event.target.value.replace(/\D/g, ''),
+            )
+            setMessage(null)
+          }}
+        />
+        {send ? (
+          <button
+            className="field-send"
+            type="button"
+            disabled={send.state.busy || Boolean(send.blocked)}
+            onClick={send.request}
+          >
+            {send.state.remaining > 0
+              ? '已发送'
+              : send.state.sent
+                ? '重发'
+                : '发送'}
+          </button>
+        ) : null}
+      </span>
+    )
+  }
 
   // 文字入口属于正文最后一槽，操作行只放取消与推进，两者不抢同一行。
   const switchEntry = (label: string, onClick: () => void) => (
@@ -190,19 +195,59 @@ export function SecurityDialog({
     </button>
   )
 
+  const [codesCopied, setCodesCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null)
+        window.clearTimeout(copyTimerRef.current)
+    },
+    [],
+  )
+
+  async function copyBackupCodes() {
+    if (!enrollment) return
+    try {
+      await navigator.clipboard.writeText(enrollment.backupCodes.join('\n'))
+      setCodesCopied(true)
+      setMessage(null)
+      if (copyTimerRef.current !== null)
+        window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        setCodesCopied(false)
+        copyTimerRef.current = null
+      }, copyFeedbackDurationMs)
+    } catch {
+      setCodesCopied(false)
+      setMessage('复制失败，请手动选择恢复码。')
+    }
+  }
+
+  // 恢复码已经代表双重认证开启成功；此时关闭卡片也应刷新页面状态，而不是静默丢弃。
+  const closeDialog =
+    stage === 'backupCodes' ? () => onCompleted('双重认证已开启。') : onClose
+
+  // 所有最终写入都会置 working；此时不能用取消按钮关闭卡片，
+  // 否则请求仍会完成而用户看不到结果。右上角关闭仍是明确的逃逸路径。
   const cancelButton = (
-    <Button variant="outline" type="button" onClick={onClose}>
-      取消
+    <Button
+      variant="outline"
+      type="button"
+      sizeLabel="取消"
+      disabled={working}
+      onClick={onClose}
+    >
+      {working ? '处理中…' : '取消'}
     </Button>
   )
 
   return (
     <Modal
       label={stepUpOperationLabel(operation)}
-      onClose={onClose}
+      onClose={closeDialog}
       focusKey={stage}
     >
-      <div className="web-modal-scrim" onPointerDown={onClose}>
+      <div className="web-modal-scrim" onPointerDown={closeDialog}>
         <div
           className={`web-modal security-dialog is-${operation}${
             listRows > 0 ? ` is-alt-${listRows}` : ''
@@ -224,9 +269,9 @@ export function SecurityDialog({
             ) : null}
             <button
               className="dialog-close"
-              type="button"
               aria-label="关闭"
-              onClick={onClose}
+              type="button"
+              onClick={closeDialog}
             >
               <X aria-hidden="true" />
             </button>
@@ -599,6 +644,13 @@ export function SecurityDialog({
                         <span key={`${value}-${index}`}>{value}</span>
                       ))}
                     </code>
+                    <button
+                      className="text-action"
+                      type="button"
+                      onClick={() => void copyBackupCodes()}
+                    >
+                      {codesCopied ? '已复制' : '复制恢复码'}
+                    </button>
                   </div>
                 </div>
                 {noticeLine}

@@ -86,3 +86,80 @@ test('invalid connection configuration never prints database credentials', () =>
   assert.equal(result.status, 1)
   assert.doesNotMatch(result.stderr, /private-user|private-password/)
 })
+
+test('production can run without Google and rejects open registration', () => {
+  const production = {
+    NODE_ENV: 'production',
+    APP_URL: 'https://velin.example.test',
+    EMAIL_TRANSPORT: 'smtp',
+    SMTP_HOST: 'smtp.example.test',
+    SMTP_USER: 'fixture',
+    SMTP_PASSWORD: 'fixture',
+    DEEPSEEK_API_KEY: 'fixture',
+  }
+  const database = 'postgresql://localhost/velin_config_test'
+  for (const mode of [undefined, 'allowlist', 'closed']) {
+    const result = loadConfig(database, {
+      ...production,
+      ...(mode ? { REGISTRATION_MODE: mode } : {}),
+    })
+    assert.equal(result.status, 0, result.stderr)
+  }
+  const open = loadConfig(database, {
+    ...production,
+    REGISTRATION_MODE: 'open',
+  })
+  assert.equal(open.status, 1)
+  assert.match(
+    open.stderr,
+    /Production registration must use allowlist or closed mode/,
+  )
+  const partial = loadConfig(database, {
+    ...production,
+    GOOGLE_CLIENT_ID: 'fixture',
+  })
+  assert.equal(partial.status, 1)
+  assert.match(partial.stderr, /must be configured together/)
+})
+
+test('build mode accepts local development values while runtime keeps production checks', () => {
+  const database = 'postgresql://localhost/velin_config_test'
+  const build = loadConfig(database, {
+    NODE_ENV: 'production',
+    VELIN_BUILD: '1',
+    APP_URL: 'http://localhost:3000',
+    PASSKEY_RP_ID: 'localhost',
+    EMAIL_TRANSPORT: 'console',
+  })
+  assert.equal(build.status, 0, build.stderr)
+
+  const runtime = loadConfig(database, {
+    NODE_ENV: 'production',
+    APP_URL: 'https://velin.example.test',
+    PASSKEY_RP_ID: 'velin.example.test',
+    EMAIL_TRANSPORT: 'console',
+  })
+  assert.equal(runtime.status, 1)
+  assert.match(runtime.stderr, /Production requires SMTP transport/)
+})
+
+test('upload resource settings reject zero, fractional and excessive budgets', () => {
+  const database = 'postgresql://localhost/velin_config_test'
+  const cases: Record<string, string>[] = [
+    { ATTACHMENT_UPLOAD_CONCURRENCY: '0' },
+    { ATTACHMENT_UPLOAD_CONCURRENCY: '1.5' },
+    { ATTACHMENT_UPLOAD_CONCURRENCY: '65' },
+    { ATTACHMENT_UPLOAD_BYTES: '0' },
+    { ATTACHMENT_UPLOAD_BYTES: 'NaN' },
+    { ATTACHMENT_UPLOAD_BYTES: String(1024 ** 4 + 1) },
+  ]
+  for (const overrides of cases)
+    assert.equal(loadConfig(database, overrides).status, 1)
+  assert.equal(
+    loadConfig(database, {
+      ATTACHMENT_UPLOAD_CONCURRENCY: '3',
+      ATTACHMENT_UPLOAD_BYTES: '1073741824',
+    }).status,
+    0,
+  )
+})

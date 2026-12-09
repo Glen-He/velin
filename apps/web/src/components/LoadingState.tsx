@@ -1,4 +1,4 @@
-import { LoaderCircle } from 'lucide-react'
+import { LoadingIcon as LoaderCircle } from '@velin/ui/icons/index.ts'
 
 export function Spinner() {
   return <LoaderCircle className="spinner" aria-label="处理中" />

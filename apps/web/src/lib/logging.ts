@@ -11,8 +11,23 @@ const messages = {
   'database.pool_error': 'Unexpected database pool error',
   'avatar.save_failed': 'Avatar could not be saved',
   'avatar.read_failed': 'Avatar could not be read',
+  'attachment.cleanup_failed':
+    'Attachment cleanup after failed processing did not complete',
+  'attachment.lease_release_failed':
+    'Attachment processing lease could not be released',
+  'attachment.temp_cleanup_failed':
+    'Attachment temporary file could not be removed',
+  'attachment.temp_prune_failed':
+    'Stale attachment temporary files could not be pruned',
+  'attachment.upload_lease_failed':
+    'Attachment upload reservation could not be maintained or released',
   'chat.context_failed': 'Conversation context maintenance failed',
   'chat.context_finished': 'Conversation context maintenance finished',
+  'chat.context_outbox_dispatch_failed':
+    'Conversation context outbox row could not be dispatched',
+  'chat.context_outbox_drain_failed':
+    'Conversation context outbox drain failed',
+  'chat.memory_action_failed': 'Explicit memory action could not be completed',
   'chat.context_stage': 'Conversation context preparation stage finished',
   'chat.first_output': 'First chat output reached the response stream',
   'chat.recall_degraded': 'Conversation recall used a reduced retrieval path',
@@ -25,10 +40,17 @@ const messages = {
   'chat.title_failed': 'Chat title could not be generated',
   'chat.upstream_failed': 'Model generation request failed',
   'chat.generation_finished': 'Model generation lifecycle finished',
+  'chat.generation_crashed': 'Model generation lifecycle crashed unexpectedly',
   'ocr.queue_error': 'OCR queue operation failed',
+  'ocr.enqueue_failed': 'PDF OCR job could not be enqueued after commit',
+  'ocr.outbox_dispatch_failed': 'PDF OCR outbox row could not be dispatched',
+  'ocr.outbox_drain_failed': 'PDF OCR outbox drain failed',
   'ocr.processing_failed': 'PDF OCR processing failed',
+  'ocr.remote_request_failed': 'Remote OCR page request failed',
   'ocr.processing_finished': 'PDF OCR processing lifecycle finished',
   'ocr.cache_prune_failed': 'PDF OCR page cache could not be pruned',
+  'ocr.temp_cleanup_failed':
+    'PDF OCR temporary source file could not be removed',
   'ocr.worker_started': 'OCR worker started',
   'ocr.worker_start_failed': 'OCR worker could not start',
   'ocr.worker_shutdown_requested': 'OCR worker shutdown requested',
@@ -47,6 +69,7 @@ type LogFields = {
   durationMs?: number
   status?: number
   generationId?: string
+  messageId?: string
   attachmentId?: string
   attemptId?: string
   model?: string
@@ -97,6 +120,7 @@ export function createLogger(
         durationMs: fields.durationMs,
         status: fields.status,
         generationId: fields.generationId,
+        messageId: fields.messageId,
         attachmentId: fields.attachmentId,
         attemptId: fields.attemptId,
         model: fields.model,

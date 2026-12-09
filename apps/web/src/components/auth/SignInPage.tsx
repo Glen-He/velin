@@ -3,28 +3,31 @@
 import { Button } from '@velin/ui/Button.tsx'
 import { passwordPolicy, passwordPolicyHint } from '@velin/contracts/policy'
 import {
-  Check,
-  ChevronLeft,
-  Eye,
-  EyeOff,
-  Fingerprint,
-  Gift,
-  Hash,
-  KeyRound,
-  LockKeyhole,
-} from 'lucide-react'
-import { useState } from 'react'
+  CheckIcon as Check,
+  BackIcon as ChevronLeft,
+  ShowPasswordIcon as Eye,
+  HidePasswordIcon as EyeOff,
+  PasskeyIcon as Fingerprint,
+  VerificationCodeIcon as Hash,
+  CredentialIcon as KeyRound,
+  LockIcon as LockKeyhole,
+} from '@velin/ui/icons/index.ts'
 import { LoadingState, Spinner } from '../LoadingState'
 
 import { EmailField, AuthField } from './AuthFields'
 import { AuthorizationCodePage } from './AuthorizationCodePage'
-import { GoogleMark } from './GoogleMark'
+import { GoogleProviderIcon as GoogleMark } from '@velin/ui/icons/index.ts'
 
 import { useSignInFlow } from './useSignInFlow'
+import type { SignInCapabilities } from './useSignInFlow'
 
-export function SignInPage({ query }: { query: Record<string, string> }) {
-  // 邀请码仅保留产品占位，服务端启用规则前不提交或声称验证成功。
-  const [invitationCode, setInvitationCode] = useState('')
+export function SignInPage({
+  query,
+  capabilities,
+}: {
+  query: Record<string, string>
+  capabilities: SignInCapabilities
+}) {
   const {
     electronQuery,
     isElectronFlow,
@@ -50,8 +53,10 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
     selectMode,
     submitPassword,
     submitEmailOtp,
+    resendEmailOtp,
     submitSignUp,
     submitEmailVerification,
+    resendEmailVerification,
     submitReset,
     submitTwoFactor,
     signInWithPasskey,
@@ -63,7 +68,7 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
     stepReady,
     session,
     isSessionPending,
-  } = useSignInFlow(query)
+  } = useSignInFlow(query, capabilities)
   if (isSessionPending) {
     return <LoadingState label="正在连接 Velin…" />
   }
@@ -130,34 +135,37 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
           </header>
 
           <div className="auth-methods-slot">
-            {(mode === 'password' ||
-              mode === 'email-otp' ||
-              mode === 'sign-up') && (
-              <div className="auth-methods" aria-label="账号操作">
-                <span
-                  className={`auth-method-indicator${
-                    mode === 'sign-up' ? ' is-sign-up' : ''
-                  }`}
-                  aria-hidden="true"
-                />
-                <button
-                  className={mode !== 'sign-up' ? 'is-active' : undefined}
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => selectMode('password')}
-                >
-                  登录
-                </button>
-                <button
-                  className={mode === 'sign-up' ? 'is-active' : undefined}
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => selectMode('sign-up')}
-                >
-                  注册
-                </button>
-              </div>
-            )}
+            {capabilities.registration !== 'closed' &&
+              (mode === 'password' ||
+                mode === 'email-otp' ||
+                mode === 'sign-up') && (
+                <div className="auth-methods" aria-label="账号操作">
+                  <span
+                    className={`auth-method-indicator${
+                      mode === 'sign-up' ? ' is-sign-up' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <button
+                    className={mode !== 'sign-up' ? 'is-active' : undefined}
+                    type="button"
+                    aria-pressed={mode !== 'sign-up'}
+                    disabled={isSubmitting}
+                    onClick={() => selectMode('password')}
+                  >
+                    登录
+                  </button>
+                  <button
+                    className={mode === 'sign-up' ? 'is-active' : undefined}
+                    type="button"
+                    aria-pressed={mode === 'sign-up'}
+                    disabled={isSubmitting}
+                    onClick={() => selectMode('sign-up')}
+                  >
+                    注册
+                  </button>
+                </div>
+              )}
           </div>
 
           <div className="auth-form-stage">
@@ -214,18 +222,11 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
                 />
                 <div className="auth-mode-slot">
                   {mode === 'sign-up' ? (
-                    <AuthField
-                      id="auth-invitation-code"
-                      icon={Gift}
-                      label="邀请码"
-                      focusHint="选填，暂未启用"
-                      disabled={isSubmitting}
-                      autoComplete="off"
-                      value={invitationCode}
-                      onChange={(event) =>
-                        setInvitationCode(event.target.value)
-                      }
-                    />
+                    <p className="auth-field-hint">
+                      {capabilities.registration === 'allowlist'
+                        ? '请使用公司管理员已批准的邮箱注册。'
+                        : '注册后需验证邮箱。'}
+                    </p>
                   ) : (
                     <div className="auth-form-support">
                       <button
@@ -299,14 +300,26 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
                   )}
                 </div>
                 <div className="auth-mode-slot">
-                  <button
-                    className="text-action"
-                    type="button"
-                    disabled={isSubmitting}
-                    onClick={() => selectMode('password')}
-                  >
-                    使用密码登录
-                  </button>
+                  <div className="auth-form-support">
+                    {isEmailOtpSent ? (
+                      <button
+                        className="text-action"
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => void resendEmailOtp()}
+                      >
+                        重新发送验证码
+                      </button>
+                    ) : null}
+                    <button
+                      className="text-action"
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => selectMode('password')}
+                    >
+                      使用密码登录
+                    </button>
+                  </div>
                 </div>
                 <Button
                   variant="primary"
@@ -348,7 +361,17 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
                     setOtp(event.target.value.replace(/\D/g, ''))
                   }
                 />
-                <p className="auth-field-hint">发送至 {email}</p>
+                <div className="auth-form-support auth-verify-support">
+                  <p className="auth-field-hint">发送至 {email}</p>
+                  <button
+                    className="text-action"
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => void resendEmailVerification()}
+                  >
+                    重新发送验证码
+                  </button>
+                </div>
                 <Button
                   variant="primary"
                   size="regular"
@@ -389,7 +412,6 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
                     />
                     <AuthField
                       disabled={isSubmitting}
-                      floating={false}
                       id="auth-reset-password"
                       label="新密码"
                       icon={LockKeyhole}
@@ -399,9 +421,24 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
                       error={fieldErrors.password}
                       focusHint={passwordPolicyHint}
                       required
-                      type="password"
+                      type={showPassword ? 'text' : 'password'}
                       value={password}
                       onChange={(event) => setPassword(event.target.value)}
+                      trailingAction={
+                        <button
+                          className="auth-field-action"
+                          type="button"
+                          aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                          aria-pressed={showPassword}
+                          onClick={() => setShowPassword((current) => !current)}
+                        >
+                          {showPassword ? (
+                            <EyeOff aria-hidden="true" />
+                          ) : (
+                            <Eye aria-hidden="true" />
+                          )}
+                        </button>
+                      }
                     />
                   </>
                 )}
@@ -432,11 +469,18 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
                   error={fieldErrors.otp}
                   label={useBackupCode ? '恢复码' : '动态验证码'}
                   icon={useBackupCode ? KeyRound : Hash}
-                  autoComplete="one-time-code"
+                  autoComplete={useBackupCode ? 'off' : 'one-time-code'}
                   inputMode={useBackupCode ? 'text' : 'numeric'}
+                  maxLength={useBackupCode ? 128 : 6}
                   required
                   value={otp}
-                  onChange={(event) => setOtp(event.target.value.trim())}
+                  onChange={(event) =>
+                    setOtp(
+                      useBackupCode
+                        ? event.target.value.trim()
+                        : event.target.value.replace(/\D/g, ''),
+                    )
+                  }
                 />
                 <label className="check-row">
                   <input
@@ -471,15 +515,17 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
 
             {mode === 'password' && (
               <div className="auth-provider-actions" aria-label="其他登录方式">
-                <button
-                  className="auth-provider-button"
-                  type="button"
-                  aria-label="使用 Google 登录"
-                  disabled={isSubmitting}
-                  onClick={() => void signInWithGoogle()}
-                >
-                  <GoogleMark />
-                </button>
+                {capabilities.google && (
+                  <button
+                    className="auth-provider-button"
+                    type="button"
+                    aria-label="使用 Google 登录"
+                    disabled={isSubmitting}
+                    onClick={() => void signInWithGoogle()}
+                  >
+                    <GoogleMark />
+                  </button>
+                )}
                 <button
                   className="auth-provider-button"
                   type="button"
@@ -493,20 +539,21 @@ export function SignInPage({ query }: { query: Record<string, string> }) {
             )}
           </div>
 
-          <div className="auth-feedback-slot" aria-live="polite">
+          <div className="auth-feedback-slot">
             {error ? (
               <p className="error-message" role="alert">
                 {error}
               </p>
             ) : message ? (
-              <p className="status-message">{message}</p>
+              <p className="status-message" role="status">
+                {message}
+              </p>
             ) : null}
           </div>
           <footer className="auth-footer">
             {mode !== 'password' &&
             mode !== 'email-otp' &&
-            mode !== 'sign-up' &&
-            mode !== 'two-factor' ? (
+            mode !== 'sign-up' ? (
               <button
                 className="text-action"
                 data-tone="neutral"

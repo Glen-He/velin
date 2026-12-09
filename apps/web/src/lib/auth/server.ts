@@ -32,6 +32,7 @@ import { requiredDeliveryPlugin } from '../security/required-delivery'
 import { clientAddressHeader } from '../http/client-address'
 import { multiFactorAuthentication } from './mfa'
 import { assertAccountEnabled } from './account-access'
+import { assertRegistrationAllowed } from './registration-access'
 
 // 登录方式只作记录，敏感操作另需一次性操作授权。
 const loginMethodByPath: Record<string, AuthMethod> = {
@@ -89,6 +90,13 @@ export const auth = betterAuth({
   trustedOrigins: [config.appUrl, 'com.velin.desktop:/'],
   hooks: {
     before: createAuthMiddleware(async (context) => {
+      if (
+        context.path === '/sign-up/email' &&
+        isRecord(context.body) &&
+        typeof context.body.email === 'string'
+      ) {
+        await assertRegistrationAllowed(context.body.email)
+      }
       const operation = operationByPath[context.path]
       if (operation) {
         const session = await auth.api.getSession({
@@ -219,12 +227,11 @@ export const auth = betterAuth({
     },
     user: {
       create: {
-        before: async (user) => ({
-          data: {
-            ...user,
-            name: user.email,
-          },
-        }),
+        before: async (user) => {
+          // 覆盖真实账号创建边界，包括认证库的其他创建路径。
+          await assertRegistrationAllowed(user.email)
+          return { data: { ...user, name: user.email } }
+        },
       },
     },
   },

@@ -3,28 +3,30 @@
 import { Button } from '@velin/ui/Button.tsx'
 import { TruncatedText } from '@velin/ui/TruncatedText.tsx'
 import {
-  ChevronLeft,
-  Laptop,
-  LogOut,
-  Smartphone,
-  Tablet,
-  Terminal,
-} from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { authClient } from '../../lib/auth/client'
+  BackIcon as ChevronLeft,
+  DeviceLaptopIcon as Laptop,
+  SignOutIcon as LogOut,
+  DevicePhoneIcon as Smartphone,
+  DeviceTabletIcon as Tablet,
+  DeviceTerminalIcon as Terminal,
+} from '@velin/ui/icons/index.ts'
+import type { IconComponent } from '@velin/ui/icons/index.ts'
+import { useState } from 'react'
+import { useAccountSession } from './useAccountSession'
+import { AccountSessionUnavailable } from './AccountSessionUnavailable'
 import {
   formatSessionActivity,
   formatSessionClient,
   normalizeSessionClient,
 } from '@velin/contracts/session-client'
 import type { SessionClientIcon } from '@velin/contracts/session-client'
+import { compareSessionRecency } from '@velin/contracts/session-order'
 import { useSessions } from './useSessions'
 import { ConfirmationDialog } from '@velin/ui/ConfirmationDialog.tsx'
 import type { WebSessionInfo } from './session-data'
 import { LoadingState } from '../LoadingState'
 
-const sessionClientIcons: Record<SessionClientIcon, LucideIcon> = {
+const sessionClientIcons: Record<SessionClientIcon, IconComponent> = {
   desktop: Laptop,
   phone: Smartphone,
   tablet: Tablet,
@@ -33,7 +35,7 @@ const sessionClientIcons: Record<SessionClientIcon, LucideIcon> = {
 
 // 登录设备独立页面：设备可能很多，列表随页面滚动而不挤占账号。
 export function SessionsPage() {
-  const { data: session, isPending } = authClient.useSession()
+  const { data: session, state, retrySession, retrying } = useAccountSession()
   const [confirmation, setConfirmation] = useState<{
     userId: string
     target: WebSessionInfo | 'others'
@@ -52,22 +54,18 @@ export function SessionsPage() {
     currentToken,
   )
 
-  useEffect(() => {
-    if (!isPending && !session) {
-      window.location.replace('/sign-in')
-    }
-  }, [isPending, session])
-
-  if (isPending || !session) return <LoadingState label="正在读取账号…" />
+  if (state === 'unavailable')
+    return (
+      <AccountSessionUnavailable
+        title="登录设备"
+        busy={retrying}
+        onRetry={() => void retrySession()}
+      />
+    )
+  if (!session) return <LoadingState label="正在读取账号…" />
 
   const sortedSessions = sessions
-    ? [...sessions].sort((a, b) => {
-        if (a.isCurrent !== b.isCurrent) {
-          return a.isCurrent ? -1 : 1
-        }
-
-        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-      })
+    ? [...sessions].sort(compareSessionRecency)
     : null
 
   const hasOtherSessions =
@@ -170,7 +168,7 @@ export function SessionsPage() {
         )}
 
         {error ? (
-          <div>
+          <div className="account-inline-error">
             <p className="error-message" role="alert">
               {error}
             </p>

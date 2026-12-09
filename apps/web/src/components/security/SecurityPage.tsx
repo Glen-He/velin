@@ -2,10 +2,12 @@
 
 import { ButtonLink, Button } from '@velin/ui/Button.tsx'
 import { TruncatedText } from '@velin/ui/TruncatedText.tsx'
-import { ChevronLeft } from 'lucide-react'
-import { useState } from 'react'
+import { BackIcon as ChevronLeft } from '@velin/ui/icons/index.ts'
+import { useCallback, useEffect, useState } from 'react'
 import { authClient } from '../../lib/auth/client'
 import { LoadingState } from '../LoadingState'
+import { useAccountSession } from '../account/useAccountSession'
+import { AccountSessionUnavailable } from '../account/AccountSessionUnavailable'
 import { useGatedActions } from './gated-actions'
 import { usePasskeyList } from './usePasskeyList'
 import type { DialogOperation } from './security-api'
@@ -33,15 +35,67 @@ function passkeyMeta(count: number | null) {
   return count === 0 ? '未添加' : `已添加 ${count} 个`
 }
 
+type PasswordStatus = 'loading' | 'set' | 'missing' | 'error'
+
+// 凭据状态来自账号本身，不能假设每个登录方式都设置过密码。
+function usePasswordStatus(userId: string | null) {
+  const [status, setStatus] = useState<PasswordStatus>('loading')
+  const [attempt, setAttempt] = useState(0)
+
+  const retry = useCallback(() => {
+    setStatus('loading')
+    setAttempt((value) => value + 1)
+  }, [])
+
+  useEffect(() => {
+    if (!userId) return
+    const controller = new AbortController()
+    authClient
+      .listAccounts({ fetchOptions: { signal: controller.signal } })
+      .then(({ data, error }) => {
+        if (controller.signal.aborted) return
+        if (error || !data) {
+          setStatus('error')
+          return
+        }
+        setStatus(
+          data.some((account) => account.providerId === 'credential')
+            ? 'set'
+            : 'missing',
+        )
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setStatus('error')
+      })
+    return () => controller.abort()
+  }, [userId, attempt])
+
+  return { status, retry }
+}
+
+// 账号变化时按 userId 重挂载，清除卡片、策略与请求状态。
+export function SecurityPage() {
+  const { data: session } = useAccountSession()
+  return <SecurityPageContent key={session?.user.id ?? 'anonymous'} />
+}
+
 // 登录与安全：这一页只提供入口，验证和实际操作全部在卡片里完成；
 // 具体凭据实例（每一个通行密钥）不在总览展开，进各自的二级管理页。
-export function SecurityPage() {
-  const { data: session, isPending, refetch } = authClient.useSession()
+function SecurityPageContent() {
+  const {
+    data: session,
+    state,
+    refetch,
+    retrySession,
+    retrying,
+  } = useAccountSession()
   const {
     passkeys,
     error: passkeyError,
     refresh: refreshPasskeys,
   } = usePasskeyList(session?.user.id ?? null)
+  const { status: passwordStatus, retry: retryPasswordStatus } =
+    usePasswordStatus(session?.user.id ?? null)
   const [feedback, setFeedback] = useState<Feedback | null>(null)
 
   const { open, dialog, opening } = useGatedActions({
@@ -51,7 +105,13 @@ export function SecurityPage() {
     hasTwoFactor: Boolean(session?.user.twoFactorEnabled),
     onOpened: () => setFeedback(null),
     onCompleted: (operation, message) => {
-      void Promise.all([refetch(), refreshPasskeys()])
+      void Promise.all([refetch(), refreshPasskeys()]).catch(() => {
+        setFeedback({
+          scope: scopeOf(operation),
+          tone: 'error',
+          text: '操作已完成，但安全状态刷新失败，请刷新页面重试。',
+        })
+      })
       setFeedback(
         message
           ? { scope: scopeOf(operation), tone: 'ok', text: message }
@@ -60,8 +120,18 @@ export function SecurityPage() {
     },
   })
 
-  if (isPending) {
+  if (state === 'loading') {
     return <LoadingState label="正在读取账号安全状态…" />
+  }
+
+  if (state === 'unavailable') {
+    return (
+      <AccountSessionUnavailable
+        title="登录与安全"
+        busy={retrying}
+        onRetry={() => void retrySession()}
+      />
+    )
   }
 
   if (!session) {
@@ -120,17 +190,36 @@ export function SecurityPage() {
           <div className="panel-row">
             <div className="session-copy">
               <TruncatedText className="session-name">密码</TruncatedText>
-              <TruncatedText className="session-meta">已设置</TruncatedText>
+              <TruncatedText className="session-meta">
+                {passwordStatus === 'loading'
+                  ? '正在读取…'
+                  : passwordStatus === 'error'
+                    ? '读取失败'
+                    : passwordStatus === 'set'
+                      ? '已设置'
+                      : '未设置'}
+              </TruncatedText>
             </div>
-            <Button
-              variant="secondary"
-              type="button"
-              disabled={opening !== null}
-              sizeLabel="修改"
-              onClick={() => void open({ operation: 'changePassword' })}
-            >
-              {opening?.operation === 'changePassword' ? '读取中…' : '修改'}
-            </Button>
+            {passwordStatus === 'error' ? (
+              <Button
+                variant="secondary"
+                type="button"
+                sizeLabel="重试"
+                onClick={retryPasswordStatus}
+              >
+                重试
+              </Button>
+            ) : (
+              <Button
+                variant="secondary"
+                type="button"
+                disabled={opening !== null || passwordStatus === 'loading'}
+                sizeLabel="修改"
+                onClick={() => void open({ operation: 'changePassword' })}
+              >
+                {opening?.operation === 'changePassword' ? '读取中…' : '修改'}
+              </Button>
+            )}
           </div>
 
           <div className="panel-row">
@@ -207,8 +296,10 @@ export function SecurityPage() {
       </section>
 
       {passkeyError ? (
-        <p className="error-message" role="alert">
-          {passkeyError}{' '}
+        <div className="account-inline-error">
+          <p className="error-message" role="alert">
+            {passkeyError}
+          </p>
           <button
             className="text-action"
             type="button"
@@ -216,7 +307,7 @@ export function SecurityPage() {
           >
             重试
           </button>
-        </p>
+        </div>
       ) : null}
       {dialog}
     </main>

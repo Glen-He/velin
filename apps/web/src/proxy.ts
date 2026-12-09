@@ -29,5 +29,6 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+  // API 不渲染页面，不需要 CSP nonce；排除后大文件上传不会在进入路由前被代理转发克隆。
+  matcher: ['/((?!api/|_next/static|_next/image|favicon.ico).*)'],
 }

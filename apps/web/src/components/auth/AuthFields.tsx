@@ -1,5 +1,5 @@
-import { Mail } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { EmailIcon as Mail } from '@velin/ui/icons/index.ts'
+import type { IconComponent } from '@velin/ui/icons/index.ts'
 import type { InputHTMLAttributes, ReactNode } from 'react'
 
 export function EmailField({
@@ -42,7 +42,7 @@ type AuthFieldProps = Omit<
   floating?: boolean
   error?: string
   focusHint?: string
-  icon: LucideIcon
+  icon: IconComponent
   label: string
   trailingAction?: ReactNode
 }

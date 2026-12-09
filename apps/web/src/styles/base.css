@@ -1,4 +1,6 @@
 :root {
+  --control-field-min-height: var(--web-control-field-min-height);
+  --control-field-inset-block: var(--web-control-field-inset-block);
   color: var(--color-ink);
   background: var(--color-canvas);
   font-family: var(--font-sans);

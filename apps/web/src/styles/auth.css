@@ -51,6 +51,7 @@
 .success-mark svg {
   width: 27px;
   height: 27px;
+  stroke-width: var(--icon-stroke-display);
 }
 
 h1,
@@ -109,6 +110,11 @@ p {
 .auth-methods button.is-active {
   color: var(--color-ink);
   font-weight: var(--weight-semibold);
+}
+
+.auth-methods button:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 2px;
 }
 
 .auth-method-indicator {
@@ -222,6 +228,7 @@ p {
 .auth-field-icon svg {
   width: var(--icon-md);
   height: var(--icon-md);
+  stroke-width: var(--icon-stroke-medium);
 }
 
 .auth-field-icon .lucide-lock-keyhole,
@@ -277,6 +284,7 @@ p {
 .auth-field-action svg {
   width: var(--icon-md);
   height: var(--icon-md);
+  stroke-width: var(--icon-stroke-medium);
 }
 
 .auth-floating-label {
@@ -388,6 +396,19 @@ button:disabled {
   justify-self: auto;
 }
 
+/* 验证邮箱提示与重发入口共用一行；邮箱较长时优先保留操作入口。 */
+.auth-verify-support {
+  gap: var(--space-6);
+  align-items: flex-start;
+}
+
+.auth-verify-support .auth-field-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .auth-mode-slot > .text-action {
   align-self: flex-start;
   margin-top: var(--space-1);
@@ -409,7 +430,7 @@ button:disabled {
   display: grid;
   place-items: center;
   padding: 0;
-  border: 1px solid var(--color-border-control);
+  border: var(--line-width-control) solid var(--color-border-control);
   border-radius: var(--radius-circle);
   background: var(--color-canvas);
   cursor: pointer;
@@ -426,6 +447,7 @@ button:disabled {
 .auth-provider-button svg {
   width: var(--icon-md);
   height: var(--icon-md);
+  stroke-width: var(--icon-stroke-medium);
 }
 
 .google-mark {
@@ -482,7 +504,7 @@ button:disabled {
 .auth-code-value {
   display: block;
   padding: var(--space-8);
-  border: 1px solid var(--color-border-control);
+  border: var(--line-width-control) solid var(--color-border-control);
   border-radius: var(--web-radius-field);
   background: var(--color-sunken);
   color: var(--color-ink);
@@ -522,9 +544,15 @@ button:disabled {
   font-size: var(--type-control);
 }
 
+.check-row input {
+  accent-color: var(--color-accent-fill);
+  cursor: pointer;
+}
+
 .spinner {
   width: var(--icon-md);
   height: var(--icon-md);
+  stroke-width: var(--icon-stroke-medium);
   animation: spin 850ms linear infinite;
 }
 

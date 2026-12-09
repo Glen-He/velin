@@ -1,20 +1,30 @@
 import { errorMessage } from '@velin/contracts/error-copy'
 import { AvatarDialog } from '@velin/ui/AvatarDialog.tsx'
 
+const uploadTimeoutMs = 30_000
+
 async function uploadAvatar(bytes: Uint8Array<ArrayBuffer>) {
-  const response = await fetch('/api/avatars', {
-    method: 'POST',
-    headers: { 'Content-Type': 'image/jpeg' },
-    body: bytes,
-  })
-  if (!response.ok) {
-    const body: unknown = await response.json().catch(() => null)
-    throw new Error(
-      response.status === 401
-        ? '登录状态已过期，请重新登录。'
-        : errorMessage(body, '上传头像失败，请稍后重试。'),
-    )
+  let response: Response
+  try {
+    response = await fetch('/api/avatars', {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body: bytes,
+      signal: AbortSignal.timeout(uploadTimeoutMs),
+    })
+  } catch {
+    throw new Error('上传头像失败，请检查网络后重试。')
   }
+  if (response.ok) {
+    await response.body?.cancel().catch(() => {})
+    return
+  }
+  const body: unknown = await response.json().catch(() => null)
+  throw new Error(
+    response.status === 401
+      ? '登录状态已过期，请重新登录。'
+      : errorMessage(body, '上传头像失败，请稍后重试。'),
+  )
 }
 
 export function AvatarCropDialog({

@@ -227,9 +227,8 @@ export function useSecurityFlow({
     setMessage(null)
 
     try {
-      const { error } = await authClient.emailOtp.sendVerificationOtp({
-        email: newEmail,
-        type: 'email-verification',
+      const { error } = await authClient.emailOtp.requestEmailChange({
+        newEmail: newEmail.trim(),
         fetchOptions: { signal: requestController.current?.signal },
       })
 
@@ -452,6 +451,12 @@ export function useSecurityFlow({
       return
     }
 
+    const policyError = newPasswordError(newPassword)
+    if (policyError) {
+      setMessage(policyError)
+      return
+    }
+
     setWorking(true)
     setMessage(null)
 
@@ -483,7 +488,7 @@ export function useSecurityFlow({
 
     try {
       const result = await authClient.emailOtp.changeEmail({
-        newEmail,
+        newEmail: newEmail.trim(),
         otp: newEmailCode,
         fetchOptions: {
           headers: verificationHeaders(grantRef.current),

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { authClient } from '../../lib/auth/client'
@@ -19,15 +19,22 @@ type AuthMode =
   | 'reset-confirm'
   | 'two-factor'
 
-const capabilitiesSchema = z.object({
-  google: z.boolean(),
-  passkey: z.boolean(),
-})
-type Capabilities = z.infer<typeof capabilitiesSchema>
+export type SignInCapabilities = {
+  google: boolean
+  passkey: boolean
+  registration: 'open' | 'allowlist' | 'closed'
+}
 
-const fallbackCapabilities: Capabilities = {
-  google: false,
-  passkey: true,
+function subscribeNoop() {
+  return () => {}
+}
+
+function browserSupportsPasskey() {
+  return typeof PublicKeyCredential !== 'undefined'
+}
+
+function serverSupportsPasskey() {
+  return false
 }
 
 function isElectronAuthorization(query: Record<string, string>) {
@@ -43,7 +50,10 @@ function encodeElectronAuthorizationCode(identifier: string, state: string) {
     .replace(/=+$/, '')
 }
 
-export function useSignInFlow(electronQuery: Record<string, string>) {
+export function useSignInFlow(
+  electronQuery: Record<string, string>,
+  capabilities: SignInCapabilities,
+) {
   const isElectronFlow = isElectronAuthorization(electronQuery)
   const {
     data: session,
@@ -53,21 +63,26 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
   const [mode, setMode] = useState<AuthMode>(
     electronQuery.challenge === 'two-factor'
       ? 'two-factor'
-      : electronQuery.mode === 'sign-up'
+      : electronQuery.mode === 'sign-up' &&
+          capabilities.registration !== 'closed'
         ? 'sign-up'
         : 'password',
   )
-  const [capabilities, setCapabilities] = useState(fallbackCapabilities)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [passwordError, setPasswordError] = useState('')
   const [otp, setOtp] = useState('')
   const [isEmailOtpSent, setIsEmailOtpSent] = useState(false)
-  const [trustDevice, setTrustDevice] = useState(true)
+  // 信任设备必须由用户主动勾选，不能默认延长第二因素有效期。
+  const [trustDevice, setTrustDevice] = useState(false)
   const [useBackupCode, setUseBackupCode] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(
+    electronQuery.mode === 'sign-up' && capabilities.registration === 'closed'
+      ? '公司当前已关闭注册。已有账号可登录，新员工请联系管理员。'
+      : null,
+  )
   const [feedback, setFeedback] = useState<AuthFeedback | null>(null)
   const [authorizationCode, setAuthorizationCode] = useState<string | null>(
     null,
@@ -93,22 +108,6 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
       window.location.replace('/account')
     }
   }, [session, isElectronFlow])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void fetch('/api/auth/capabilities', { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error('无法读取认证能力。')
-        return capabilitiesSchema.parse(await response.json())
-      })
-      .then((value) => {
-        if (!controller.signal.aborted) setCapabilities(value)
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setCapabilities(fallbackCapabilities)
-      })
-    return () => controller.abort()
-  }, [])
 
   useEffect(() => {
     if (!isElectronFlow || electronQuery.flow === 'manual-code') {
@@ -165,6 +164,7 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
   }
 
   function selectMode(nextMode: AuthMode) {
+    if (nextMode === 'sign-up' && capabilities.registration === 'closed') return
     if (!actions.isPending()) changeMode(nextMode)
   }
 
@@ -247,10 +247,11 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
   function submitPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (actions.isPending() || !validateEmail()) return
+    const normalizedEmail = email.trim()
     return runAction(async (action) => {
       const data = await action.result(
         authClient.signIn.email({
-          email,
+          email: normalizedEmail,
           password,
           rememberMe: true,
           fetchOptions: { query: electronQuery, signal: action.signal },
@@ -268,11 +269,12 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
   function submitEmailOtp(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (actions.isPending() || !validateEmail()) return
+    const normalizedEmail = email.trim()
     return runAction(async (action) => {
       if (!isEmailOtpSent) {
         await action.result(
           authClient.emailOtp.sendVerificationOtp({
-            email,
+            email: normalizedEmail,
             type: 'sign-in',
             fetchOptions: { signal: action.signal },
           }),
@@ -283,7 +285,7 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
       }
       const data = await action.result(
         authClient.signIn.emailOtp({
-          email,
+          email: normalizedEmail,
           otp,
           fetchOptions: { query: electronQuery, signal: action.signal },
         }),
@@ -295,6 +297,36 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
       }
       await finishElectronAuthentication(action)
     }, '验证码登录失败，请稍后重试。')
+  }
+
+  function resendEmailOtp() {
+    if (actions.isPending() || !validateEmail()) return
+    const normalizedEmail = email.trim()
+    return runAction(async (action) => {
+      await action.result(
+        authClient.emailOtp.sendVerificationOtp({
+          email: normalizedEmail,
+          type: 'sign-in',
+          fetchOptions: { signal: action.signal },
+        }),
+      )
+      setMessage('验证码已重新发送，有效期 5 分钟。')
+    }, '验证码重发失败，请稍后重试。')
+  }
+
+  function resendEmailVerification() {
+    if (actions.isPending() || !validateEmail()) return
+    const normalizedEmail = email.trim()
+    return runAction(async (action) => {
+      await action.result(
+        authClient.emailOtp.sendVerificationOtp({
+          email: normalizedEmail,
+          type: 'email-verification',
+          fetchOptions: { signal: action.signal },
+        }),
+      )
+      setMessage('验证邮件已重新发送，有效期 5 分钟。')
+    }, '验证码重发失败，请稍后重试。')
   }
 
   function clearFieldFeedback(field: AuthFieldName) {
@@ -315,7 +347,11 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
   }
 
   function validateEmail() {
-    if (z.email().safeParse(email).success) return true
+    const trimmed = email.trim()
+    if (z.email().safeParse(trimmed).success) {
+      if (trimmed !== email) setEmail(trimmed)
+      return true
+    }
     setFeedback({ field: 'email', message: '请输入有效的邮箱地址。' })
     return false
   }
@@ -328,12 +364,14 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
 
   function submitSignUp(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (capabilities.registration === 'closed') return
     if (actions.isPending() || !validateEmail() || !validatePassword()) return
+    const normalizedEmail = email.trim()
     return runAction(async (action) => {
       await action.result(
         authClient.$fetch('/sign-up/email', {
           method: 'POST',
-          body: { email, password },
+          body: { email: normalizedEmail, password },
           signal: action.signal,
         }),
       )
@@ -344,17 +382,18 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
 
   function submitEmailVerification(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    const normalizedEmail = email.trim()
     return runAction(async (action) => {
       await action.result(
         authClient.emailOtp.verifyEmail({
-          email,
+          email: normalizedEmail,
           otp,
           fetchOptions: { signal: action.signal },
         }),
       )
       const data = await action.result(
         authClient.signIn.email({
-          email,
+          email: normalizedEmail,
           password,
           rememberMe: true,
           fetchOptions: { query: electronQuery, signal: action.signal },
@@ -376,11 +415,12 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
       (mode === 'reset-confirm' && !validatePassword())
     )
       return
+    const normalizedEmail = email.trim()
     return runAction(async (action) => {
       if (mode === 'reset-request') {
         await action.result(
           authClient.emailOtp.sendVerificationOtp({
-            email,
+            email: normalizedEmail,
             type: 'forget-password',
             fetchOptions: { signal: action.signal },
           }),
@@ -391,7 +431,7 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
       }
       await action.result(
         authClient.emailOtp.resetPassword({
-          email,
+          email: normalizedEmail,
           otp,
           password,
           fetchOptions: { signal: action.signal },
@@ -431,8 +471,7 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
 
   function signInWithGoogle() {
     return runAction(async (action) => {
-      if (!capabilities.google)
-        throw new Error('本地环境尚未配置 Google OAuth 凭据。')
+      if (!capabilities.google) throw new Error('当前服务未启用此登录方式。')
       await action.result(
         authClient.signIn.social({
           provider: 'google',
@@ -477,8 +516,12 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
           : mode === 'two-factor'
             ? '双重认证'
             : '欢迎回来'
-  const canUsePasskey =
-    capabilities.passkey && typeof PublicKeyCredential !== 'undefined'
+  const hasBrowserPasskey = useSyncExternalStore(
+    subscribeNoop,
+    browserSupportsPasskey,
+    serverSupportsPasskey,
+  )
+  const canUsePasskey = capabilities.passkey && hasBrowserPasskey
 
   // 空值和长度不够时禁用推进按钮；提交后的字段错误由对应输入框承载。
   function stepReady() {
@@ -487,6 +530,7 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
 
     switch (mode) {
       case 'password':
+        return hasEmail && password !== ''
       case 'sign-up':
         return hasEmail && password !== ''
       case 'email-otp':
@@ -551,8 +595,10 @@ export function useSignInFlow(electronQuery: Record<string, string>) {
     selectMode,
     submitPassword,
     submitEmailOtp,
+    resendEmailOtp,
     submitSignUp,
     submitEmailVerification,
+    resendEmailVerification,
     submitReset,
     submitTwoFactor,
     signInWithPasskey,

@@ -1,5 +1,6 @@
 import 'server-only'
 import { APIError } from 'better-auth/api'
+import type { ClientConfig, QueryConfig } from 'pg'
 import { databasePool } from '../database/connection'
 
 export async function assertAccountEnabled(userId: string) {
@@ -9,10 +10,21 @@ export async function assertAccountEnabled(userId: string) {
   )
   if (!result.rows[0] || result.rows[0].disabled_at) {
     throw APIError.fromStatus('FORBIDDEN', {
-      message: '该账号已停用，请联系支持人员。',
+      message: '该账号已停用，请联系公司管理员。',
       code: 'ACCOUNT_DISABLED',
     })
   }
+}
+
+export async function isSessionActive(userId: string, sessionId: string) {
+  const query = {
+    text: `select 1 from "session" s join "user" u on u.id=s."userId"
+           where s.id=$1 and s."userId"=$2 and s."expiresAt">CURRENT_TIMESTAMP and u.disabled_at is null`,
+    values: [sessionId, userId],
+    query_timeout: 5_000,
+  } satisfies QueryConfig & Pick<ClientConfig, 'query_timeout'>
+  const result = await databasePool.query(query)
+  return Boolean(result.rowCount)
 }
 
 // 只由拥有数据库运维权限的本地命令调用，不提供公开管理路由。
@@ -34,7 +46,7 @@ export async function setAccountEnabled(userId: string, enabled: boolean) {
     }
     await client.query('commit')
   } catch (error) {
-    await client.query('rollback')
+    await client.query('rollback').catch(() => {})
     throw error
   } finally {
     client.release()

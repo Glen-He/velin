@@ -6,6 +6,7 @@
   grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: var(--layout-modal-gutter);
+  overflow-y: auto;
   background: var(--color-scrim);
   animation: scrim-reveal var(--motion-duration-overlay)
     var(--motion-ease-feedback);
@@ -14,7 +15,10 @@
 .web-modal {
   width: var(--dialog-width-task);
   max-width: 100%;
+  max-height: calc(100dvh - var(--layout-modal-gutter) * 2);
+  overflow-y: auto;
   min-width: 0;
+  border: var(--line-width-panel) solid var(--color-border-subtle);
   border-radius: var(--web-radius-card);
   background: var(--color-surface);
   box-shadow: var(--shadow-dialog);
@@ -125,6 +129,7 @@
   flex: none;
   width: var(--icon-md);
   height: var(--icon-md);
+  stroke-width: var(--icon-stroke-medium);
   color: var(--color-blue);
 }
 
@@ -132,6 +137,7 @@
   flex: none;
   width: var(--icon-xs);
   height: var(--icon-xs);
+  stroke-width: var(--icon-stroke-compact);
   margin-left: auto;
   color: var(--color-icon-muted);
 }

@@ -28,6 +28,8 @@ html:has(.security-page) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
 }
 
 .security-header-row h1 {
@@ -91,16 +93,15 @@ html:has(.security-page) {
   width: auto;
 }
 
-.web-modal .web-field {
-  height: var(--control-field-height);
-}
-
 .web-field::placeholder {
   color: var(--color-secondary);
   opacity: 1;
 }
 
 .code-field {
+  --auth-action-inset: calc(
+    (var(--control-field-height) - var(--control-icon-default)) / 2
+  );
   position: relative;
   display: flex;
   flex: 1;
@@ -129,7 +130,7 @@ html:has(.security-page) {
   place-items: center;
   padding: 0;
   border: 0;
-  border-left: 1px solid var(--color-border-control);
+  border-left: var(--line-width-control) solid var(--color-border-control);
   border-radius: 0
     max(0px, calc(var(--surface-radius-field) - var(--line-width-focus)))
     max(0px, calc(var(--surface-radius-field) - var(--line-width-focus))) 0;
@@ -163,7 +164,7 @@ html:has(.security-page) {
   width: fit-content;
   margin-inline: auto;
   padding: var(--space-6);
-  border: 1px solid var(--color-border-control);
+  border: var(--line-width-control) solid var(--color-border-control);
   border-radius: var(--web-radius-field);
   background: white;
 }

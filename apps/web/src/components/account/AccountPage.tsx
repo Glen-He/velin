@@ -10,6 +10,8 @@ import { ConfirmationDialog } from '@velin/ui/ConfirmationDialog.tsx'
 import { LoadingState } from '../LoadingState'
 import { AvatarCropDialog } from './AvatarCropDialog'
 import { DisplayNameDialog } from '@velin/ui/DisplayNameDialog.tsx'
+import { useAccountSession } from './useAccountSession'
+import { AccountSessionUnavailable } from './AccountSessionUnavailable'
 
 // 账号：身份（头像/用户名）与安全、会话入口。
 // 网页端不提供对话功能，这里是网页侧的账号主页面。
@@ -18,16 +20,22 @@ export function AccountPage({
 }: {
   initialUser: Pick<AuthUser, 'id' | 'name' | 'email' | 'image'>
 }) {
-  const { data: session, isPending, refetch } = authClient.useSession()
-
-  useEffect(() => {
-    // 会话失效时回到登录页（例如在本页退出登录之后）。
-    if (!isPending && !session) {
-      window.location.replace('/sign-in')
-    }
-  }, [isPending, session])
-
-  if (!isPending && !session) {
+  const {
+    data: session,
+    state,
+    refetch,
+    retrySession,
+    retrying,
+  } = useAccountSession()
+  if (state === 'unavailable')
+    return (
+      <AccountSessionUnavailable
+        title="账号"
+        busy={retrying}
+        onRetry={() => void retrySession()}
+      />
+    )
+  if (state === 'signedOut') {
     return <LoadingState label="正在读取账号…" />
   }
 
