@@ -1021,14 +1021,14 @@ test(
               .status,
             404,
           )
-          assert.equal(
-            (
-              await db.query(
-                'select revision::text from enterprise_state where id',
-              )
-            ).rows[0].revision,
-            revisionBefore,
-          )
+          const revisionAfter = (
+            await db.query(
+              'select revision::text from enterprise_state where id',
+            )
+          ).rows[0].revision
+          // 团队空间的四次移入、三次恢复和一次清除各推进一次公司修订号。
+          // 重放与被拒绝的请求不推进修订号。
+          assert.equal(BigInt(revisionAfter) - BigInt(revisionBefore), 8n)
           assert.equal(
             (
               await db.query(
